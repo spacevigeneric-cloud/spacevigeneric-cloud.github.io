@@ -1,5 +1,5 @@
 [Unit]
-Description=Email GO Lakeshore East platforms at Union (4:00-4:15 PM)
+Description=GO Lakeshore East platform alerts (Union, 3:55-4:15 PM trains)
 Wants=network-online.target
 After=network-online.target
 
@@ -8,5 +8,5 @@ Type=oneshot
 User=pi
 WorkingDirectory=/home/pi/go-platform
 ExecStart=/home/pi/go-platform/.venv/bin/python /home/pi/go-platform/go_platform.py --config /home/pi/.config/go-platform.env
-TimeoutStartSec=20min
+TimeoutStartSec=75min
 Nice=10

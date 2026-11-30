@@ -1,21 +1,28 @@
 #!/usr/bin/env python3
-"""Email the Union Station platforms for Lakeshore East trains leaving 4:00-4:15 PM.
+"""Phone alerts for the Lakeshore East trains leaving Union between 3:55 and 4:15 PM.
 
-Data sources, in order of preference:
-  1. Metrolinx Open Data API (only if GO_API_KEY is set):
-     GET https://api.openmetrolinx.com/OpenDataAPI/api/V1/ServiceUpdate/UnionDepartures/All?key=...
-  2. GO Tracker mobile page in headless Chromium (Playwright):
-     https://www.gotracker.ca/gotracker/mobile/UnionDeparture/LE/DA
-     The page's own app loads departures as JSON from
-     /gotracker/mobile/proxy/web/Messages/DeparturesWithCoachCount/<station>; we read that
-     response as the browser receives it and fall back to the rendered rows
-     (li.departure-row, cells marked aria-describedby="Scheduled|Pltfrm|Info").
+Started by a timer at 3:45 PM (America/Toronto) on weekdays:
 
-A platform is only reported when the source shows one. "-" or blank is "not posted yet".
+  1. Read the Union departures board and pick the Lakeshore East trains scheduled to leave
+     in the window (normally two). Look each one up for delays and cancellations.
+  2. GO posts the platform about 8 minutes before departure. From 8 minutes before each
+     train's expected departure, re-check once a minute and push the platform as soon as it
+     shows. A platform is only reported when GO shows one; it is never guessed.
+  3. If every train in the window is cancelled or delayed past 4:15, push one alert that
+     compares the earliest GO option with a TTC subway route to Danforth GO and says
+     which arrives first.
 
-Polite by design: one page load (about 4 small requests) per attempt, the browser is closed
-between attempts (the open page would otherwise poll every 10 s), at most MAX_ATTEMPTS
-attempts, and it stops early once every train in the window has a platform.
+Data (all public; the same JSON the GO Tracker page loads in your browser):
+  board : https://www.gotracker.ca/gotracker/mobile/proxy/web/Messages/DeparturesWithCoachCount/Danforth%20GO
+  trip  : https://www.gotracker.ca/gotracker/mobile/proxy/web/Schedule/Today/Trip/<number>
+  TTC   : https://alerts.ttc.ca/api/alerts/live-alerts
+If the board call fails, it falls back to rendering
+https://www.gotracker.ca/gotracker/mobile/UnionDeparture/LE/DA in headless Chromium.
+With GO_API_KEY set, the board comes from the Metrolinx Open Data API instead.
+
+Delay rule copied from GO Tracker's own code: a stop is delayed when
+completeInfo.delaySecond > 180; expected time = actual departure if known, else
+scheduled + delaySecond. Cancelled when isCancelled == "1".
 """
 
 from __future__ import annotations
@@ -31,25 +38,47 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, field
-from datetime import datetime, time as dtime, timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta, time as dtime
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("America/Toronto")
-PAGE_URL = "https://www.gotracker.ca/gotracker/mobile/UnionDeparture/LE/DA"
-FEED_PATH = "/proxy/web/Messages/DeparturesWithCoachCount/"
+GT = "https://www.gotracker.ca/gotracker/mobile"
+PAGE_URL = f"{GT}/UnionDeparture/LE/DA"
+BOARD_URL = f"{GT}/proxy/web/Messages/DeparturesWithCoachCount/Danforth%20GO"
+TRIP_URL = f"{GT}/proxy/web/Schedule/Today/Trip/{{}}"
 API_URL = "https://api.openmetrolinx.com/OpenDataAPI/api/V1/ServiceUpdate/UnionDepartures/All"
+TTC_ALERTS_URL = "https://alerts.ttc.ca/api/alerts/live-alerts"
+UA = "Mozilla/5.0 (X11; Linux aarch64) personal-go-platform-check"
 NOT_POSTED = "not posted yet"
+DELAY_THRESHOLD_S = 180  # GO Tracker's minorDelayThreshold for trains
 
+# Stations the TTC route uses: Line 1 Union -> Bloor-Yonge (northbound, Yonge side),
+# Line 2 Bloor-Yonge -> Main Street (eastbound), then a short walk to Danforth GO.
+TTC_PATH = {
+    "1": ["Union", "King", "Queen", "TMU", "College", "Wellesley", "Bloor-Yonge"],
+    "2": ["Bloor-Yonge", "Sherbourne", "Castle Frank", "Broadview", "Chester", "Pape",
+          "Donlands", "Greenwood", "Coxwell", "Woodbine", "Main Street"],
+}
+TTC_ROUTE_TEXT = ("Line 1 north from Union to Bloor-Yonge, Line 2 east to Main Street, "
+                  "then walk south on Main St to Danforth GO (about 5 min).")
+
+
+# ---------------------------------------------------------------- config / helpers
 
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def env_int(name: str, default: int) -> int:
+    v = env(name)
+    return int(v) if v else default
+
+
 def load_env_file(path: str) -> None:
-    """Read KEY=VALUE lines (shell-style quoting ok) without overriding the real environment."""
+    """KEY=VALUE lines; never overrides variables already set in the real environment."""
     if not path or not os.path.exists(path):
         return
     with open(path, encoding="utf-8") as fh:
@@ -63,100 +92,118 @@ def load_env_file(path: str) -> None:
             os.environ.setdefault(key, parts[0] if parts else "")
 
 
-@dataclass
-class Train:
-    time: datetime
-    platform: str  # exactly what the source shows, or NOT_POSTED
-    status: str
-    trip: str = ""
-    destination: str = ""
-    extra: dict = field(default_factory=dict)
+def log(msg: str) -> None:
+    print(f"[{datetime.now(TZ):%H:%M:%S}] {msg}", file=sys.stderr, flush=True)
 
-    @property
-    def has_platform(self) -> bool:
-        return self.platform != NOT_POSTED
+
+def get_json(url: str, timeout: int = 20):
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8-sig"))
+
+
+def fmt(t: datetime | None) -> str:
+    return t.strftime("%I:%M %p").lstrip("0").lower() if t else "?"
 
 
 def clean_platform(value) -> str:
     v = (str(value) if value is not None else "").strip()
-    return NOT_POSTED if v in ("", "-", "--", "—", "TBD", "null", "None") else v
+    return NOT_POSTED if v in ("", "-", "--", "TBD", "null", "None") else v
 
 
-def clean_status(value) -> str:
-    # GO sends bilingual text like "Proceed / Avancez"; keep the English half.
-    v = (str(value) if value is not None else "").strip()
-    return v.split(" / ")[0].strip() or "no status shown"
-
-
-def parse_time(value: str, today: datetime) -> datetime | None:
+def parse_dt(value: str, day: datetime) -> datetime | None:
     value = (value or "").strip()
     if not value:
         return None
-    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"):
+    for f in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M"):
         try:
-            return datetime.strptime(value[:19], fmt).replace(tzinfo=TZ)
+            return datetime.strptime(value[:19], f).replace(tzinfo=TZ)
         except ValueError:
             pass
-    for fmt in ("%I:%M %p", "%I:%M%p", "%H:%M"):  # rendered "4:23 pm"
+    for f in ("%H:%M:%S", "%H:%M", "%I:%M %p", "%I:%M%p"):
         try:
-            t = datetime.strptime(value.upper(), fmt).time()
-            return datetime.combine(today.date(), t, tzinfo=TZ)
+            return datetime.combine(day.date(), datetime.strptime(value.upper(), f).time(), tzinfo=TZ)
         except ValueError:
             pass
     return None
 
 
-# Fields we already show; anything else non-trivial in a trip record is kept as "extra"
-# so a delay/expected-time field shows up in the email if GO ever adds one.
-_KNOWN = {"info", "number", "tripnumber", "platform", "service", "servicetype", "time",
-          "stops", "coachcount", "scheduledcoachcount", "isexpress"}
+# ---------------------------------------------------------------- GO data
+
+@dataclass
+class Train:
+    trip: str
+    sched: datetime                 # scheduled Union departure
+    platform: str = NOT_POSTED      # exactly as GO shows it
+    status: str = ""                # board "Info" (Proceed / Wait / ...)
+    destination: str = ""
+    cancelled: bool = False
+    delay_s: int = 0
+    expected: datetime | None = None          # expected Union departure
+    danforth_sched: datetime | None = None
+    danforth_expected: datetime | None = None
+    platform_sent: bool = False
+    missing_sent: bool = False
+    cancel_sent: bool = False
+    done: bool = False
+
+    @property
+    def exp(self) -> datetime:
+        return self.expected or self.sched
+
+    @property
+    def delayed(self) -> bool:
+        return self.delay_s > DELAY_THRESHOLD_S
+
+    @property
+    def has_platform(self) -> bool:
+        return self.platform != NOT_POSTED
+
+    def delay_text(self) -> str:
+        if self.cancelled:
+            return "CANCELLED"
+        if self.delayed:
+            return f"delayed {round(self.delay_s / 60)} min, expected {fmt(self.exp)}"
+        return "on time"
 
 
-def trains_from_records(records: list[dict], today: datetime) -> list[Train]:
+def board_from_records(records: list[dict], day: datetime) -> list[dict]:
     out = []
     for r in records:
         low = {k.lower(): v for k, v in r.items()}
         if "lakeshore east" not in str(low.get("service", "Lakeshore East")).lower():
             continue
-        t = parse_time(str(low.get("time", "")), today)
+        t = parse_dt(str(low.get("time", "")), day)
         if t is None:
             continue
         stops = low.get("stops") or []
-        dest = stops[-1].get("name", stops[-1].get("Name", "")) if stops else ""
-        extra = {k: v for k, v in r.items() if k.lower() not in _KNOWN and v not in (None, "", [], {})}
-        out.append(Train(
-            time=t,
-            platform=clean_platform(low.get("platform")),
-            status=clean_status(low.get("info")),
-            trip=str(low.get("number") or low.get("tripnumber") or ""),
-            destination=dest,
-            extra=extra,
-        ))
+        dest = (stops[-1].get("name") or stops[-1].get("Name") or "") if stops else ""
+        out.append({"trip": str(low.get("number") or low.get("tripnumber") or ""),
+                    "time": t, "platform": clean_platform(low.get("platform")),
+                    "info": str(low.get("info") or "").split(" / ")[0].strip(),
+                    "destination": dest})
     return out
 
 
-def fetch_api(key: str, today: datetime, timeout: int = 30) -> list[Train]:
-    url = API_URL + "?" + urllib.parse.urlencode({"key": key})
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8-sig"))
+def board_direct(day: datetime) -> list[dict]:
+    data = get_json(BOARD_URL)
+    if not isinstance(data, dict) or data.get("trips") is None:
+        raise RuntimeError(f"unexpected board response: {str(data)[:120]}")
+    return board_from_records(data["trips"], day)
+
+
+def board_api(key: str, day: datetime) -> list[dict]:
+    data = get_json(API_URL + "?" + urllib.parse.urlencode({"key": key}))
     meta = data.get("Metadata") or {}
     if str(meta.get("ErrorCode", "200")) not in ("200", "", "None"):
         raise RuntimeError(f"API error {meta.get('ErrorCode')}: {meta.get('ErrorMessage')}")
-    trips = ((data.get("AllDepartures") or {}).get("Trip")) or []
-    if isinstance(trips, dict):
-        trips = [trips]
-    return trains_from_records(trips, today)
+    trips = (data.get("AllDepartures") or {}).get("Trip") or []
+    return board_from_records([trips] if isinstance(trips, dict) else trips, day)
 
 
-def page_tags(text: str) -> str:
-    text = " ".join((text or "").split())
-    return "" if re.fullmatch(r"(\d+ Coaches)?", text) else text
-
-
-def fetch_page(today: datetime, timeout_s: int = 45) -> list[Train]:
+def board_browser(day: datetime, timeout_s: int = 45) -> list[dict]:
+    """Fallback: render the GO Tracker page and read the board JSON it loads, else its rows."""
     from playwright.sync_api import sync_playwright
-
     feed: dict = {}
     launch = {"headless": True}
     if env("CHROMIUM_PATH"):
@@ -165,136 +212,137 @@ def fetch_page(today: datetime, timeout_s: int = 45) -> list[Train]:
         browser = p.chromium.launch(**launch)
         try:
             page = browser.new_page()
-            # Skip images/fonts/analytics: fewer requests to GO, faster on a Pi.
             page.route("**/*", lambda route: route.abort()
                        if route.request.resource_type in ("image", "font", "media")
-                       or "googletagmanager" in route.request.url
-                       or "google-analytics" in route.request.url
-                       else route.continue_())
+                       or "google" in route.request.url else route.continue_())
 
             def on_response(resp):
-                if FEED_PATH in resp.url and resp.status == 200:
+                if "/DeparturesWithCoachCount/" in resp.url and resp.status == 200:
                     try:
                         feed["data"] = json.loads(resp.body().decode("utf-8-sig"))
-                    except Exception as exc:  # keep the DOM fallback alive
-                        feed["error"] = repr(exc)
-
+                    except Exception:
+                        pass
             page.on("response", on_response)
             page.goto(PAGE_URL, wait_until="domcontentloaded", timeout=timeout_s * 1000)
-            # Wait until the app has rendered rows, or explicitly shows none.
-            page.wait_for_selector("li.departure-row, .no-departures, .no-data",
-                                   timeout=timeout_s * 1000)
+            page.wait_for_selector("li.departure-row", timeout=timeout_s * 1000)
             page.wait_for_timeout(500)
-
-            rows = page.eval_on_selector_all(
-                "li.departure-row",
-                """els => els.map(li => {
-                    const cell = n => (li.querySelector(`[aria-describedby="${n}"]`) || {}).innerText || '';
-                    const a = li.querySelector('a');
-                    return {destination: cell('Destination').trim(), time: cell('Scheduled').trim(),
-                            platform: cell('Pltfrm').trim(), info: cell('Info').trim(),
-                            tags: (li.querySelector('.tags-container') || {}).innerText || '',
-                            href: a ? a.getAttribute('href') : ''};
-                })""",
-            )
+            rows = page.eval_on_selector_all("li.departure-row", """els => els.map(li => {
+                const c = n => ((li.querySelector(`[aria-describedby="${n}"]`) || {}).innerText || '').trim();
+                const a = li.querySelector('a');
+                return {destination: c('Destination'), time: c('Scheduled'), platform: c('Pltfrm'),
+                        info: c('Info'), trip: a ? a.getAttribute('href').split('/').pop() : ''};
+            })""")
         finally:
             browser.close()
-
-    data = feed.get("data")
-    if isinstance(data, dict) and data.get("trips") is not None:
-        trains = trains_from_records(data["trips"], today)
-        # Keep anything the rendered row shows beyond the coach count (e.g. a delay tag).
-        by_trip = {r["href"].rsplit("/", 1)[-1]: r for r in rows if r.get("href")}
-        for t in trains:
-            tags = page_tags(by_trip.get(t.trip, {}).get("tags", ""))
-            if tags:
-                t.extra["page tags"] = tags
-        return trains
-
-    # Fallback: rendered rows only.
-    trains = []
+    if isinstance(feed.get("data"), dict) and feed["data"].get("trips") is not None:
+        return board_from_records(feed["data"]["trips"], day)
+    out = []
     for r in rows:
-        t = parse_time(r["time"], today)
-        if t is None:
-            continue
-        trains.append(Train(time=t, platform=clean_platform(r["platform"]),
-                            status=clean_status(r["info"]),
-                            trip=(r.get("href") or "").rsplit("/", 1)[-1],
-                            destination=r["destination"],
-                            extra={"page tags": page_tags(r["tags"])} if page_tags(r["tags"]) else {}))
-    return trains
+        t = parse_dt(r["time"], day)
+        if t:
+            out.append({"trip": r["trip"], "time": t, "platform": clean_platform(r["platform"]),
+                        "info": r["info"], "destination": r["destination"]})
+    return out
 
 
-def get_trains(today: datetime) -> tuple[list[Train], str]:
-    key = env("GO_API_KEY")
-    if key:
+def get_board(day: datetime) -> list[dict]:
+    if env("GO_API_KEY"):
         try:
-            return fetch_api(key, today), "Metrolinx Open Data API"
+            return board_api(env("GO_API_KEY"), day)
         except Exception as exc:
-            print(f"API failed ({exc}); falling back to GO Tracker page", file=sys.stderr)
-    return fetch_page(today), "GO Tracker page (gotracker.ca)"
+            log(f"Open Data API failed ({exc}); using GO Tracker")
+    try:
+        return board_direct(day)
+    except Exception as exc:
+        log(f"board JSON failed ({exc}); rendering the page in Chromium")
+        return board_browser(day)
 
 
-def in_window(trains: list[Train], start: datetime, end: datetime) -> list[Train]:
-    return sorted((t for t in trains if start <= t.time <= end), key=lambda t: t.time)
+def stop_times(stop: dict, day: datetime) -> tuple[datetime | None, int, datetime | None, bool]:
+    """(scheduled, delay seconds, expected, cancelled) for one stop of a trip, GO Tracker's way."""
+    sched = parse_dt(stop.get("schDeparture") or stop.get("schArrival") or "", day)
+    cancelled = str(stop.get("isCancelled")) == "1"
+    ci = stop.get("completeInfo") or {}
+    delay = int(ci.get("delaySecond") or 0)
+    exp = parse_dt(str(ci.get("actDeparture") or ""), day) if ci else None
+    if exp is None and sched is not None:
+        exp = sched + timedelta(seconds=max(delay, 0))
+    return sched, delay, exp, cancelled
 
 
-def fmt_time(t: datetime) -> str:
-    return t.strftime("%I:%M %p").lstrip("0").lower()
+def update_trip(t: Train, day: datetime) -> None:
+    data = get_json(TRIP_URL.format(urllib.parse.quote(t.trip)))
+    trips = data.get("commitmentTrip") or []
+    if not trips:
+        return
+    stops = trips[0].get("stop") or []
+    union = next((s for s in stops if "union" in str(s.get("name", "")).lower()), None)
+    danf = next((s for s in stops if "danforth" in str(s.get("name", "")).lower()), None)
+    if union:
+        _, t.delay_s, exp, t.cancelled = stop_times(union, day)
+        t.expected = exp if t.delay_s > DELAY_THRESHOLD_S else t.sched
+    if danf:
+        d_sched, d_delay, d_exp, d_cancel = stop_times(danf, day)
+        t.danforth_sched = d_sched
+        delay = d_delay if d_delay else t.delay_s
+        t.danforth_expected = d_sched + timedelta(seconds=max(delay, 0)) if d_sched else None
+        if d_cancel:
+            t.cancelled = True  # does not stop at Danforth today
 
 
-def build_email(selected: list[Train], start: datetime, end: datetime, source: str,
-                attempts: list[str], error: str | None) -> tuple[str, str]:
-    window = f"{fmt_time(start)}-{fmt_time(end)}"
-    if error and not selected:
-        subject = f"[Pi platform] LE Union {window}: could not read departures"
-    elif not selected:
-        subject = f"[Pi platform] LE Union {window}: no Lakeshore East trains listed"
-    else:
-        bits = [f"{fmt_time(t.time)} " + (f"Plt {t.platform}" if t.has_platform else "no platform yet")
-                for t in selected]
-        subject = f"[Pi platform] LE Union {window}: " + "; ".join(bits)
+# ---------------------------------------------------------------- TTC
 
-    lines = [f"Lakeshore East departures from Union Station, {start:%a %b %d}, {window}", ""]
-    if selected:
-        for t in selected:
-            lines.append(f"  {fmt_time(t.time):>8}  Platform: {t.platform:<16} Status: {t.status}")
-            detail = []
-            if t.destination:
-                detail.append(f"to {t.destination}")
-            if t.trip:
-                detail.append(f"trip {t.trip}")
-            for k, v in t.extra.items():
-                if k.lower() in ("coachcount",):
-                    continue
-                detail.append(f"{k}: {v}")
-            if detail:
-                lines.append(" " * 12 + ", ".join(detail))
-        if any(not t.has_platform for t in selected):
-            lines += ["", "A platform marked 'not posted yet' was not shown by GO at the last check. "
-                          "It has not been guessed; check the boards or GO Tracker before you board."]
-    elif error:
-        lines.append(f"Could not read departures: {error}")
-        lines.append("No platform information is available. Check the boards or GO Tracker.")
-    else:
-        lines.append("GO did not list any Lakeshore East trains leaving Union in this window "
-                     "at the last check (the board only shows upcoming trains; service "
-                     "adjustments can also remove trips).")
-    lines += ["", f"Source: {source}", f"Page: {PAGE_URL}", "Checks: " + "; ".join(attempts)]
-    return subject, "\n".join(lines) + "\n"
+def ttc_alerts(now: datetime) -> tuple[list[str], list[str]]:
+    """(disruptions, notes) on our Line 1 / Line 2 path. Disruptions are unplanned alerts
+    that aren't minor; planned closures / slow zones are notes only."""
+    data = get_json(TTC_ALERTS_URL)
+    bad, notes = [], []
+    for a in data.get("routes") or []:
+        if a.get("routeType") != "Subway" or str(a.get("route")) not in TTC_PATH:
+            continue
+        path = TTC_PATH[str(a["route"])]
+        touched = set(a.get("stopIDList") or []) | {a.get("stopStart"), a.get("stopEnd")}
+        if not touched & set(path):
+            continue
+        start = parse_dt(str((a.get("activePeriod") or {}).get("start", ""))[:19], now)
+        if start and start.replace(tzinfo=ZoneInfo("UTC")) > now:
+            continue
+        text = a.get("headerText") or a.get("title") or ""
+        if "Early Closure" in (a.get("effectDesc") or "") or re.search(r"nightly|starting 1[01]:\d\d p\.m\.", text):
+            continue  # planned overnight work; irrelevant at 4 PM
+        if a.get("alertType") != "Planned" and a.get("severity") != "Minor":
+            bad.append(text)
+        elif "Reduced Speed" not in (a.get("effectDesc") or ""):
+            notes.append(text)
+    return bad, notes
+
+
+# ---------------------------------------------------------------- notifications
+
+def ascii_header(s: str) -> str:
+    return s.encode("ascii", "replace").decode()
+
+
+def push_ntfy(title: str, body: str, priority: str, tags: str) -> None:
+    topic = env("NTFY_TOPIC")
+    if not topic:
+        raise SystemExit("NTFY_TOPIC is not set")
+    url = env("NTFY_URL", "https://ntfy.sh").rstrip("/") + "/" + urllib.parse.quote(topic)
+    headers = {"Title": ascii_header(title), "Priority": priority, "Tags": tags,
+               "Click": PAGE_URL, "User-Agent": UA}
+    if env("NTFY_TOKEN"):
+        headers["Authorization"] = "Bearer " + env("NTFY_TOKEN")
+    req = urllib.request.Request(url, data=body.encode(), headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        resp.read()
 
 
 def send_email(subject: str, body: str) -> None:
     mode = env("MAIL_MODE", "sendmail").lower()
-    to = env("MAIL_TO")
-    sender = env("MAIL_FROM", to)
-    if mode == "print":
-        print(f"Subject: {subject}\n\n{body}")
-        return
-    if mode == "command":
-        # Hand off to your existing mailer: subject as $1, body on stdin.
-        cmd = shlex.split(env("MAIL_COMMAND")) + [subject]
-        subprocess.run(cmd, input=body.encode(), check=True, timeout=120)
+    to, sender = env("MAIL_TO"), env("MAIL_FROM", env("MAIL_TO"))
+    if mode == "command":  # your existing mailer: subject as last arg, body on stdin
+        subprocess.run(shlex.split(env("MAIL_COMMAND")) + [subject], input=body.encode(),
+                       check=True, timeout=120)
         return
     if not to:
         raise SystemExit("MAIL_TO is not set")
@@ -302,17 +350,208 @@ def send_email(subject: str, body: str) -> None:
     msg["Subject"], msg["From"], msg["To"] = subject, sender, to
     msg["Date"], msg["Message-ID"] = formatdate(localtime=True), make_msgid()
     msg.set_content(body)
-    if mode == "sendmail":  # msmtp-mta / ssmtp / postfix all provide this
+    if mode == "sendmail":
         subprocess.run([env("SENDMAIL", "/usr/sbin/sendmail"), "-t", "-i"],
                        input=msg.as_bytes(), check=True, timeout=120)
-    elif mode == "smtp":  # e.g. Gmail with an app password
-        host, port = env("SMTP_HOST", "smtp.gmail.com"), int(env("SMTP_PORT", "587"))
-        with smtplib.SMTP(host, port, timeout=60) as s:
+    elif mode == "smtp":
+        with smtplib.SMTP(env("SMTP_HOST", "smtp.gmail.com"), env_int("SMTP_PORT", 587), timeout=60) as s:
             s.starttls()
             s.login(env("SMTP_USER", sender), env("SMTP_PASSWORD"))
             s.send_message(msg)
     else:
-        raise SystemExit(f"Unknown MAIL_MODE {mode!r} (use sendmail, smtp, command or print)")
+        raise SystemExit(f"Unknown MAIL_MODE {mode!r}")
+
+
+class Notifier:
+    def __init__(self, channels: str, dry_run: bool):
+        self.channels = [c.strip() for c in channels.split(",") if c.strip()]
+        self.dry_run = dry_run
+
+    def send(self, title: str, body: str, priority: str = "default", tags: str = "train") -> None:
+        log(f"NOTIFY {title}")
+        if self.dry_run:
+            print(f"--- {title}  [priority {priority}]\n{body}\n", flush=True)
+            return
+        for ch in self.channels:
+            try:
+                if ch == "ntfy":
+                    push_ntfy(title, body, priority, tags)
+                elif ch == "email":
+                    send_email("[Pi platform] " + title, body + f"\n\n{PAGE_URL}\n")
+                else:
+                    log(f"unknown NOTIFY channel {ch!r}")
+            except Exception as exc:
+                log(f"{ch} failed: {exc}")
+
+
+# ---------------------------------------------------------------- the routine
+
+class Routine:
+    def __init__(self, args, day: datetime):
+        self.day = day
+        self.start = datetime.combine(day.date(), hhmm(args.start or env("WINDOW_START", "15:55")), tzinfo=TZ)
+        self.end = datetime.combine(day.date(), hhmm(args.end or env("WINDOW_END", "16:15")), tzinfo=TZ)
+        self.lead = timedelta(minutes=env_int("PLATFORM_LEAD_MIN", 8))
+        self.poll = env_int("POLL_SECONDS", 60)
+        self.ttc_minutes = env_int("TTC_MINUTES", 45)
+        ready = env("READY_AT")  # when you can be at Union; default = window start
+        self.ready = datetime.combine(day.date(), hhmm(ready), tzinfo=TZ) if ready else self.start
+        self.notify = Notifier(env("NOTIFY", "ntfy"), args.dry_run)
+        self.trains: dict[str, Train] = {}
+        self.later: list[dict] = []  # board rows after the window (fallback GO options)
+        self.alert_sent = False
+        self.stop_at = self.end + timedelta(minutes=env_int("STOP_AFTER_MIN", 20))
+
+    # -- data refresh
+    def refresh(self, full: bool) -> None:
+        board = get_board(self.day)
+        for row in board:
+            if self.start <= row["time"] <= self.end:
+                t = self.trains.setdefault(row["trip"] or row["time"].isoformat(),
+                                           Train(trip=row["trip"], sched=row["time"]))
+                t.platform = row["platform"] if row["platform"] != NOT_POSTED or not t.has_platform else t.platform
+                t.status, t.destination = row["info"], row["destination"]
+        self.later = [r for r in board if r["time"] > self.end]
+        # A window train missing from a later board has left (or was dropped): stop tracking it.
+        on_board = {r["trip"] for r in board}
+        for t in self.trains.values():
+            if not t.done and t.trip and t.trip not in on_board and datetime.now(TZ) > t.sched:
+                t.done = True
+        for t in self.trains.values():
+            if t.done or not t.trip:
+                continue
+            if full or datetime.now(TZ) >= t.exp - self.lead - timedelta(minutes=2):
+                try:
+                    update_trip(t, self.day)
+                except Exception as exc:
+                    log(f"trip {t.trip} lookup failed: {exc}")
+
+    # -- messages
+    def push_platform(self, t: Train) -> None:
+        extra = "" if not t.delayed else f" (delayed {round(t.delay_s / 60)} min, expected {fmt(t.exp)})"
+        arrive = f"\nDanforth GO arrival: {fmt(t.danforth_expected or t.danforth_sched)}" if (
+            t.danforth_expected or t.danforth_sched) else ""
+        self.notify.send(f"{fmt(t.sched)} GO: Platform {t.platform}",
+                         f"Lakeshore East {fmt(t.sched)} from Union to {t.destination or 'east'}"
+                         f"{extra}.\nPlatform {t.platform}. Status: {t.status or 'n/a'}.{arrive}",
+                         priority="high", tags="train,station")
+        t.platform_sent = True
+
+    def push_missing(self, t: Train) -> None:
+        self.notify.send(f"{fmt(t.sched)} GO: platform not posted yet",
+                         f"GO has not shown a platform for the {fmt(t.sched)} Lakeshore East train "
+                         f"(expected {fmt(t.exp)}). Not guessing; check the departure boards. "
+                         "You'll get another alert if it posts.", priority="default", tags="hourglass")
+        t.missing_sent = True
+
+    def push_cancel(self, t: Train) -> None:
+        self.notify.send(f"{fmt(t.sched)} GO cancelled",
+                         f"The {fmt(t.sched)} Lakeshore East train from Union is cancelled "
+                         "(or no longer stops at Danforth GO).", priority="high", tags="warning")
+        t.cancel_sent = True
+
+    def check_no_train(self, now: datetime) -> None:
+        """Alert once if no train in the window will actually leave by WINDOW_END."""
+        if self.alert_sent:
+            return
+        viable = [t for t in self.trains.values() if not t.cancelled and t.exp <= self.end]
+        if viable:
+            return
+        self.alert_sent = True
+
+        # Earliest GO option: delayed window trains or later trains on the board.
+        options: list[tuple[datetime, str]] = []
+        for t in self.trains.values():
+            if not t.cancelled:
+                arr = t.danforth_expected or (t.exp + timedelta(minutes=13))
+                options.append((arr, f"{fmt(t.sched)} train, {t.delay_text()}"))
+        for row in self.later[:3]:
+            lt = Train(trip=row["trip"], sched=row["time"])
+            try:
+                update_trip(lt, self.day)
+            except Exception as exc:
+                log(f"trip {lt.trip} lookup failed: {exc}")
+            if not lt.cancelled:
+                arr = lt.danforth_expected or (lt.exp + timedelta(minutes=13))
+                options.append((arr, f"{fmt(lt.sched)} train, {lt.delay_text()}"))
+        options.sort()
+        go_arr, go_desc = options[0] if options else (None, "no Lakeshore East train listed")
+
+        ttc_leave = max(now, self.ready)
+        ttc_arr = ttc_leave + timedelta(minutes=self.ttc_minutes)
+        try:
+            bad, notes = ttc_alerts(now)
+        except Exception as exc:
+            bad, notes = [], [f"(couldn't read TTC alerts: {exc})"]
+
+        why = ", ".join(f"{fmt(t.sched)} {t.delay_text()}" for t in self.trains.values()) or \
+            "no Lakeshore East trains listed in the window"
+        lines = [f"No GO train will leave Union by {fmt(self.end)}: {why}.", ""]
+        lines.append(f"GO: {go_desc} -> Danforth GO about {fmt(go_arr)}." if go_arr else f"GO: {go_desc}.")
+        lines.append(f"TTC: leave Union {'now' if ttc_leave == now else 'at ' + fmt(ttc_leave)} -> "
+                     f"Danforth GO about {fmt(ttc_arr)} (about {self.ttc_minutes} min).")
+        lines.append("  Route: " + TTC_ROUTE_TEXT)
+        if bad:
+            lines.append("  TTC disruption on this route right now:")
+            lines += [f"  - {b}" for b in bad]
+        lines += [f"  Note: {n}" for n in notes]
+        lines.append("")
+        if bad:
+            pick = "Take the GO train (the TTC route has an active disruption)."
+        elif go_arr is None or ttc_arr < go_arr:
+            pick = f"Take the TTC: about {int((go_arr - ttc_arr).total_seconds() // 60)} min faster." if go_arr \
+                else "Take the TTC."
+        else:
+            pick = f"Wait for the GO train: about {int((ttc_arr - go_arr).total_seconds() // 60)} min faster than TTC."
+        lines.append(pick)
+        lines.append("TTC time is an estimate from typical rush-hour travel times, not a live trip plan.")
+        self.notify.send(f"GO delay: no train by {fmt(self.end)}", "\n".join(lines),
+                         priority="urgent", tags="rotating_light")
+
+    # -- main loop
+    def run(self) -> None:
+        self.refresh(full=True)
+        now = datetime.now(TZ)
+        if self.trains:
+            log("window trains: " + "; ".join(f"{fmt(t.sched)} #{t.trip} {t.delay_text()}, "
+                                              f"platform {t.platform}" for t in self.trains.values()))
+        else:
+            log("no Lakeshore East trains in the window")
+        if env("PUSH_SCHEDULE", "0") == "1" and self.trains:
+            self.notify.send("Today's GO trains", "\n".join(
+                f"{fmt(t.sched)} ({t.delay_text()})" for t in self.trains.values()), priority="low")
+
+        while True:
+            now = datetime.now(TZ)
+            for t in self.trains.values():
+                if t.done:
+                    continue
+                if t.cancelled:
+                    if not t.cancel_sent:
+                        self.push_cancel(t)
+                    t.done = True
+                elif t.has_platform and now >= t.exp - self.lead - timedelta(minutes=2):
+                    if not t.platform_sent:
+                        self.push_platform(t)
+                    t.done = True
+                elif now >= t.exp - timedelta(minutes=3) and not t.missing_sent:
+                    self.push_missing(t)
+                if not t.done and now > t.exp + timedelta(minutes=2):
+                    t.done = True  # gone without a platform ever showing
+            self.check_no_train(now)
+
+            pending = [t for t in self.trains.values() if not t.done]
+            if not pending or now >= self.stop_at:
+                break
+            next_due = min(max(t.exp - self.lead, now + timedelta(seconds=self.poll)) for t in pending)
+            wait = max(5.0, (next_due - datetime.now(TZ)).total_seconds())
+            log(f"next check {next_due:%H:%M:%S}")
+            time.sleep(wait)
+            try:
+                self.refresh(full=False)
+            except Exception as exc:
+                log(f"refresh failed: {exc}")
+        log("done")
 
 
 def hhmm(s: str) -> dtime:
@@ -320,61 +559,25 @@ def hhmm(s: str) -> dtime:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description="GO Lakeshore East platform alerts")
     ap.add_argument("--config", default=os.path.expanduser("~/.config/go-platform.env"))
-    ap.add_argument("--start", help="window start HH:MM (default WINDOW_START or 16:00)")
+    ap.add_argument("--start", help="window start HH:MM (default WINDOW_START or 15:55)")
     ap.add_argument("--end", help="window end HH:MM (default WINDOW_END or 16:15)")
-    ap.add_argument("--attempts", type=int, help="max page loads (default MAX_ATTEMPTS or 4)")
-    ap.add_argument("--interval", type=int, help="seconds between loads (default RETRY_SECONDS or 180)")
-    ap.add_argument("--dry-run", action="store_true", help="print the email instead of sending")
+    ap.add_argument("--dry-run", action="store_true", help="print notifications instead of sending")
     ap.add_argument("--force", action="store_true", help="run even on a weekend")
+    ap.add_argument("--test-notify", action="store_true", help="send one test notification and exit")
     args = ap.parse_args()
     load_env_file(args.config)
 
+    if args.test_notify:
+        Notifier(env("NOTIFY", "ntfy"), args.dry_run).send(
+            "GO platform test", "If you can read this, Pi notifications work.", tags="white_check_mark")
+        return 0
     now = datetime.now(TZ)
     if now.weekday() >= 5 and not args.force:
-        print("Weekend; nothing to do.")
+        log("weekend; nothing to do")
         return 0
-    start = datetime.combine(now.date(), hhmm(args.start or env("WINDOW_START", "16:00")), tzinfo=TZ)
-    end = datetime.combine(now.date(), hhmm(args.end or env("WINDOW_END", "16:15")), tzinfo=TZ)
-    attempts = args.attempts or int(env("MAX_ATTEMPTS", "4"))
-    interval = args.interval if args.interval is not None else int(env("RETRY_SECONDS", "180"))
-
-    selected: list[Train] = []
-    source, error, log = "none", None, []
-    for i in range(1, attempts + 1):
-        stamp = datetime.now(TZ).strftime("%H:%M:%S")
-        try:
-            trains, source = get_trains(now)
-            got = in_window(trains, start, end)
-            # Never drop a platform seen earlier just because a train has left the board.
-            seen = {t.trip or t.time: t for t in selected}
-            for t in got:
-                old = seen.get(t.trip or t.time)
-                if old and old.has_platform and not t.has_platform:
-                    t.platform = old.platform  # shown earlier; not a guess
-                seen[t.trip or t.time] = t
-            selected = sorted(seen.values(), key=lambda t: t.time)
-            error = None
-            posted = sum(t.has_platform for t in selected)
-            log.append(f"{stamp} {posted}/{len(selected)} posted")
-            print(f"[{stamp}] attempt {i}: {len(trains)} LE trains on board, "
-                  f"{len(selected)} in window, {posted} with platform", file=sys.stderr)
-            if selected and posted == len(selected):
-                break
-        except Exception as exc:
-            error = f"{type(exc).__name__}: {str(exc).strip().splitlines()[0] if str(exc).strip() else exc!r}"
-            log.append(f"{stamp} failed")
-            print(f"[{stamp}] attempt {i} failed: {error}", file=sys.stderr)
-        if i < attempts:
-            time.sleep(interval)
-
-    subject, body = build_email(selected, start, end, source, log, error)
-    if args.dry_run:
-        print(f"Subject: {subject}\n\n{body}")
-    else:
-        send_email(subject, body)
-        print(f"Sent: {subject}", file=sys.stderr)
+    Routine(args, now).run()
     return 0
 
 

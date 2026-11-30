@@ -1,53 +1,65 @@
-# GO platform email (Raspberry Pi)
+# GO platform alerts (Raspberry Pi)
 
-On weekdays at 3:55 PM (America/Toronto) this script finds the **Lakeshore East trains leaving
-Union Station between 4:00 and 4:15 PM**. It sends one email whose subject starts with
-`[Pi platform]`, listing each train's departure time, platform (or "not posted yet") and status.
+Phone notifications for the **Lakeshore East trains leaving Union Station between 3:55 and
+4:15 PM**. They tell you each train's platform as soon as GO posts it, and warn you if delays
+mean no train will leave by 4:15.
 
-* **Data source.** The script uses the Metrolinx Open Data API
-  (`ServiceUpdate/UnionDepartures/All`) when `GO_API_KEY` is set. Otherwise it opens
-  <https://www.gotracker.ca/gotracker/mobile/UnionDeparture/LE/DA> in headless Chromium.
-  That page's app fetches its departures as JSON (`…/proxy/web/Messages/DeparturesWithCoachCount/…`).
-  The script reads that response, and if it can't, it reads the rendered rows instead
-  (`li.departure-row`, cells `[aria-describedby="Scheduled|Pltfrm|Info"]`). Both paths were
-  checked against the live page on 2026-11-30.
-* **No guessing.** A platform is reported only when GO shows one. `-` or blank becomes
-  "not posted yet".
-* **Polite.** Each check is one page load (about 4 small requests, with images, fonts and
-  analytics blocked), and the browser is closed between checks. There are at most 4 checks,
-  3 minutes apart (3:55, 3:58, 4:01, 4:04), and the script stops early once every train has
-  a platform. GO usually posts a platform about 10–15 minutes before departure.
+## What happens each weekday
 
-## Install (Raspberry Pi OS Bookworm, 64-bit)
+| Time | What the Pi does |
+|---|---|
+| 3:45 PM | Reads the Union departures board and finds the Lakeshore East trains scheduled for 3:55–4:15 (normally two). Looks each one up for delays and cancellations. |
+| 8 min before each train | GO posts the platform about 8 minutes before departure. The Pi checks once a minute from then on and sends **"4:03 pm GO: Platform 11 & 12"** as soon as it appears. If the train is delayed, it waits for the new expected time. |
+| 3 min before, still no platform | Sends "platform not posted yet". It never guesses a platform, and it sends another alert if one posts. |
+| Train cancelled | Sends "4:03 pm GO cancelled". |
+| No train will leave by 4:15 | Sends one **urgent** alert. It compares the earliest GO option (a delayed train, or the next train after 4:15) with the TTC route to Danforth GO, recommends whichever arrives first, and mentions any live TTC disruption on that route. |
+
+The TTC route is Line 1 north from Union to Bloor-Yonge, then Line 2 east to Main Street, then
+a 5-minute walk to Danforth GO. The travel time is a fixed estimate (`TTC_MINUTES`, default 45)
+starting from 3:55 or from when the alert fires, whichever is later. It's checked against TTC's
+live alerts but isn't a live trip plan. If the TTC route has an active unplanned disruption,
+the alert recommends the GO train.
+
+**Data:** the same public JSON the GO Tracker page loads: the Union board
+(`…/proxy/web/Messages/DeparturesWithCoachCount/Danforth GO`) and per-trip status
+(`…/proxy/web/Schedule/Today/Trip/<n>`). The delay rule is copied from GO Tracker's own code
+(`delaySecond > 180`). If the board call fails, the script renders
+<https://www.gotracker.ca/gotracker/mobile/UnionDeparture/LE/DA> in headless Chromium instead.
+TTC status comes from `alerts.ttc.ca`. A typical day makes about 20 small requests.
+
+## Install (Raspberry Pi OS Bookworm)
 
 ```bash
 mkdir -p ~/go-platform && cd ~/go-platform
 # copy go_platform.py, go-platform.env.example, go-platform.service, go-platform.timer here
 python3 -m venv .venv
-.venv/bin/pip install playwright
-.venv/bin/playwright install chromium
-sudo .venv/bin/playwright install-deps chromium
+# Optional, only for the Chromium fallback (64-bit Pi OS):
+.venv/bin/pip install playwright && .venv/bin/playwright install chromium \
+  && sudo .venv/bin/playwright install-deps chromium
 
 mkdir -p ~/.config
 cp go-platform.env.example ~/.config/go-platform.env
 chmod 600 ~/.config/go-platform.env
-nano ~/.config/go-platform.env      # set MAIL_TO and the same mail method your [Pi status] script uses
+python3 -c "import secrets; print('go-' + secrets.token_urlsafe(12))"   # your topic name
+nano ~/.config/go-platform.env      # paste it as NTFY_TOPIC
 ```
 
-On **32-bit** Pi OS, Playwright has no bundled browser. Run `sudo apt install chromium`
-instead of the two `playwright install` lines, and set `CHROMIUM_PATH=/usr/bin/chromium`.
+**On your phone:** install **ntfy** (App Store or Google Play), tap **+**, and subscribe to the
+same topic name. The topic name is the only "password", so keep it long and random.
+
+The script itself uses only the Python standard library. Playwright is needed only for the
+fallback.
 
 ### Test
 
 ```bash
 cd ~/go-platform
-# Print the email instead of sending it. Pick a window that's still on the board:
-.venv/bin/python go_platform.py --dry-run --force --start 18:00 --end 19:00 --attempts 1
-# Send a real email once:
-.venv/bin/python go_platform.py --force --start 18:00 --end 19:00 --attempts 1
+.venv/bin/python go_platform.py --test-notify                 # one push to your phone
+# Dry run on a later train (prints instead of pushing). Pick a window 10-20 min from now:
+.venv/bin/python go_platform.py --dry-run --force --start 17:45 --end 17:55
 ```
 
-### Schedule: systemd timer (recommended; the time zone is explicit)
+### Schedule with the systemd timer (recommended; the time zone is explicit)
 
 Edit `User=` and the paths in `go-platform.service` if your user isn't `pi`. Then run:
 
@@ -55,29 +67,22 @@ Edit `User=` and the paths in `go-platform.service` if your user isn't `pi`. The
 sudo cp go-platform.service go-platform.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now go-platform.timer
-systemctl list-timers go-platform.timer      # next run: weekday 15:55 Toronto
-journalctl -u go-platform.service            # logs
+systemctl list-timers go-platform.timer      # next run: weekday 15:45 Toronto
+journalctl -u go-platform.service -f         # watch a run
 ```
 
 ### Or schedule with cron
 
-This assumes the Pi's clock is on Toronto time. Check with `timedatectl`, or set it with
-`sudo timedatectl set-timezone America/Toronto`. Add this line with `crontab -e`:
+This assumes the Pi's clock is on Toronto time (check with `timedatectl`). Add this line with
+`crontab -e`:
 
 ```
-55 15 * * 1-5 /home/pi/go-platform/.venv/bin/python /home/pi/go-platform/go_platform.py >> /home/pi/go-platform/go-platform.log 2>&1
+45 15 * * 1-5 /home/pi/go-platform/.venv/bin/python /home/pi/go-platform/go_platform.py >> /home/pi/go-platform/go-platform.log 2>&1
 ```
 
-## Options
+## Settings
 
-The config file is `~/.config/go-platform.env`. Command-line flags override it.
-
-| Setting | Default | Flag |
-|---|---|---|
-| `WINDOW_START` / `WINDOW_END` | `16:00` / `16:15` | `--start` / `--end` |
-| `MAX_ATTEMPTS` | `4` | `--attempts` |
-| `RETRY_SECONDS` | `180` | `--interval` |
-| `MAIL_MODE` | `sendmail` (`smtp`, `command`, `print`) | `--dry-run` prints instead |
-
-The script skips weekends unless you pass `--force`. Holidays aren't skipped. On a holiday
-the email just reports whatever GO lists for that window.
+All settings live in `~/.config/go-platform.env`, and every one is described in
+`go-platform.env.example`. The main ones are `WINDOW_START`/`WINDOW_END`, `PLATFORM_LEAD_MIN`,
+`TTC_MINUTES`, `READY_AT`, and `NOTIFY` (`ntfy`, `email`, or `ntfy,email`). The script skips
+weekends unless you pass `--force`. Holidays aren't skipped.

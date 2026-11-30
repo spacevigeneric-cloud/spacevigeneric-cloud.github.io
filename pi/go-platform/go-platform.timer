@@ -1,8 +1,8 @@
 [Unit]
-Description=Weekdays at 3:55 PM Toronto time: GO platform email
+Description=Weekdays at 3:45 PM Toronto time: GO platform alerts
 
 [Timer]
-OnCalendar=Mon..Fri 15:55 America/Toronto
+OnCalendar=Mon..Fri 15:45 America/Toronto
 AccuracySec=30s
 Persistent=false
 
