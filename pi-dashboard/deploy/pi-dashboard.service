@@ -1,0 +1,23 @@
+[Unit]
+Description=Raspberry Pi home dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pidash
+Group=pidash
+SupplementaryGroups=video
+EnvironmentFile=/etc/pi-dashboard.env
+Environment=DASH_DB=/var/lib/pi-dashboard/dashboard.db
+StateDirectory=pi-dashboard
+ExecStart=/usr/bin/python3 /opt/pi-dashboard/server.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

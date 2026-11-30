@@ -1,0 +1,702 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f6f6f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141414" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<title>Pi Home Dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --surface-2: #f0f0ed;
+  --border: #e3e3df;
+  --text: #191919;
+  --text-2: #5f5f5c;
+  --text-3: #8a8a86;
+  --grid: #ececea;
+  --series-1: #257de0;
+  --series-3: #00a888;
+  --good: #0aac23;  --good-text: #006c10;
+  --warn: #fbb315;  --warn-text: #8a5a00;
+  --crit: #dc3c3d;  --crit-text: #b3261e;
+  --track: #ececea;
+  --shadow: 0 1px 2px rgb(0 0 0 / .04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #141414; --surface: #1d1d1d; --surface-2: #262626; --border: #2f2f2f;
+    --text: #efefef; --text-2: #b0b0ac; --text-3: #85857f; --grid: #2a2a2a;
+    --series-1: #338ced; --series-3: #00a888;
+    --good: #0aac23; --good-text: #4cd964; --warn: #fbb315; --warn-text: #fbb315;
+    --crit: #dc3c3d; --crit-text: #ff7b72; --track: #2e2e2e; --shadow: none;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #141414; --surface: #1d1d1d; --surface-2: #262626; --border: #2f2f2f;
+  --text: #efefef; --text-2: #b0b0ac; --text-3: #85857f; --grid: #2a2a2a;
+  --series-1: #338ced; --series-3: #00a888;
+  --good: #0aac23; --good-text: #4cd964; --warn: #fbb315; --warn-text: #fbb315;
+  --crit: #dc3c3d; --crit-text: #ff7b72; --track: #2e2e2e; --shadow: none;
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+header {
+  position: sticky; top: 0; z-index: 10;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border);
+  padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+}
+.head-inner { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; gap: 12px; }
+.head-inner h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: -.01em; }
+.head-inner .sub { color: var(--text-2); font-size: 13px; }
+.head-inner .spacer { flex: 1; }
+.icon-btn {
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-2);
+  border-radius: 10px; height: 34px; min-width: 34px; padding: 0 10px; font: inherit; font-size: 13px;
+  cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+}
+.icon-btn:hover { color: var(--text); }
+nav.tabs {
+  max-width: 1200px; margin: 10px auto 0; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
+}
+nav.tabs::-webkit-scrollbar { display: none; }
+nav.tabs a {
+  flex: none; text-decoration: none; color: var(--text-2); font-size: 13px; font-weight: 550;
+  padding: 6px 12px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
+}
+nav.tabs a:hover { color: var(--text); }
+
+main { max-width: 1200px; margin: 0 auto; padding: 16px; display: grid; gap: 28px; }
+section > h2 {
+  font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-2);
+  margin: 0 0 10px; font-weight: 650; scroll-margin-top: 110px;
+}
+.grid { display: grid; gap: 12px; }
+.kpis { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  padding: 14px 16px; box-shadow: var(--shadow); min-width: 0;
+}
+.card h3 { margin: 0 0 2px; font-size: 15px; font-weight: 650; }
+.card .hint { color: var(--text-3); font-size: 12px; }
+.label { color: var(--text-2); font-size: 12px; font-weight: 550; }
+.big { font-size: 28px; font-weight: 650; letter-spacing: -.02em; line-height: 1.15; }
+.big small { font-size: 14px; font-weight: 500; color: var(--text-2); margin-left: 2px; }
+.muted { color: var(--text-2); }
+.row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600;
+  padding: 2px 8px; border-radius: 999px; background: var(--surface-2); color: var(--text-2); white-space: nowrap;
+}
+.badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.badge.good { color: var(--good-text); } .badge.good::before { background: var(--good); }
+.badge.warn { color: var(--warn-text); } .badge.warn::before { background: var(--warn); }
+.badge.crit { color: var(--crit-text); } .badge.crit::before { background: var(--crit); }
+.badge.plain::before { display: none; }
+
+.meter { height: 6px; background: var(--track); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+.meter > span { display: block; height: 100%; border-radius: 999px; background: var(--series-1); transition: width .4s; }
+.meter.warn > span { background: var(--warn); } .meter.crit > span { background: var(--crit); }
+
+.spark { display: block; width: 100%; height: 44px; margin-top: 8px; overflow: visible; touch-action: pan-y; }
+.chart { display: block; width: 100%; overflow: visible; touch-action: pan-y; }
+.chart text { fill: var(--text-3); font-size: 10px; }
+.tip {
+  position: fixed; z-index: 50; pointer-events: none; background: var(--text); color: var(--bg);
+  font-size: 12px; padding: 5px 8px; border-radius: 7px; white-space: nowrap; opacity: 0; transition: opacity .1s;
+}
+
+.stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 6px; }
+.stats3 > div { background: var(--surface-2); border-radius: 10px; padding: 8px 10px; }
+.stats3 .v { font-size: 22px; font-weight: 650; }
+.event-head { display: flex; align-items: center; gap: 10px; }
+.event-icon {
+  flex: none; width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--surface-2); font-size: 18px;
+}
+
+ul.list { list-style: none; margin: 8px 0 0; padding: 0; }
+ul.list li { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 13px; }
+ul.list li:first-child { border-top: 0; }
+ul.list .r { color: var(--text-2); text-align: right; }
+
+details.run { border-top: 1px solid var(--border); }
+details.run:first-of-type { border-top: 0; }
+details.run summary {
+  list-style: none; cursor: pointer; padding: 10px 0; display: flex; gap: 10px; align-items: center;
+}
+details.run summary::-webkit-details-marker { display: none; }
+details.run summary::after { content: "›"; color: var(--text-3); margin-left: auto; transition: transform .15s; font-size: 18px; }
+details.run[open] summary::after { transform: rotate(90deg); }
+details.run .when { font-weight: 600; font-size: 14px; }
+.pkgs { font-size: 13px; padding: 0 0 12px; display: grid; gap: 2px; }
+.pkg { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; }
+.pkg .n { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; overflow-wrap: anywhere; }
+.pkg .v { color: var(--text-2); font-size: 12px; text-align: right; font-family: ui-monospace, Menlo, monospace; overflow-wrap: anywhere; }
+.tag { font-size: 11px; font-weight: 650; padding: 1px 6px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); }
+
+.cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 8px; margin-top: 10px; }
+.cores .c { font-size: 12px; color: var(--text-2); }
+dl.kv { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 8px 0 0; font-size: 13px; }
+dl.kv dt { color: var(--text-2); }
+dl.kv dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+
+.banner {
+  max-width: 1200px; margin: 12px auto 0; padding: 10px 14px; border-radius: 12px; font-size: 13px;
+  background: var(--surface); border: 1px dashed var(--border); color: var(--text-2); display: none;
+}
+.banner.show { display: block; }
+.empty { color: var(--text-3); font-size: 13px; padding: 8px 0; }
+footer { text-align: center; color: var(--text-3); font-size: 12px; padding: 8px 16px 24px; }
+
+@media (max-width: 520px) {
+  body { font-size: 14px; }
+  .big { font-size: 24px; }
+  .kpis { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .card { padding: 12px 13px; border-radius: 12px; }
+  .head-inner .sub { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="head-inner">
+    <div>
+      <h1 id="host">Raspberry Pi</h1>
+      <div class="sub" id="model">Connecting…</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="badge" id="live">Connecting</span>
+    <button class="icon-btn" id="theme" title="Toggle theme" aria-label="Toggle theme"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg></button>
+  </div>
+  <nav class="tabs">
+    <a href="#overview">Overview</a>
+    <a href="#home">Home events</a>
+    <a href="#updates">Updates</a>
+    <a href="#hardware">Hardware</a>
+  </nav>
+</header>
+<div class="banner" id="banner"></div>
+
+<main>
+  <section id="overview">
+    <h2>Overview</h2>
+    <div class="grid kpis">
+      <div class="card"><div class="label">CPU</div><div class="big" id="k-cpu">–</div><div class="hint" id="k-cpu-sub">&nbsp;</div><svg class="spark" id="s-cpu"></svg></div>
+      <div class="card"><div class="label">Temperature</div><div class="big" id="k-temp">–</div><div id="k-temp-sub" class="hint">&nbsp;</div><svg class="spark" id="s-temp"></svg></div>
+      <div class="card"><div class="label">Memory</div><div class="big" id="k-mem">–</div><div class="hint" id="k-mem-sub">&nbsp;</div><svg class="spark" id="s-mem"></svg></div>
+      <div class="card"><div class="label">Storage (/)</div><div class="big" id="k-disk">–</div><div class="hint" id="k-disk-sub">&nbsp;</div><div class="meter" id="m-disk"><span></span></div></div>
+      <div class="card"><div class="label">Power / throttling</div><div style="margin-top:6px" id="k-thr">–</div><div class="hint" id="k-thr-sub" style="margin-top:6px">&nbsp;</div></div>
+      <div class="card"><div class="label">Uptime</div><div class="big" id="k-up">–</div><div class="hint" id="k-up-sub">&nbsp;</div></div>
+    </div>
+  </section>
+
+  <section id="home">
+    <h2>Home events</h2>
+    <div class="grid two">
+      <div class="card" id="ev-ring_light"></div>
+      <div class="card" id="ev-litter_vacuum"></div>
+    </div>
+  </section>
+
+  <section id="updates">
+    <h2>System updates</h2>
+    <div class="grid kpis" style="margin-bottom:12px">
+      <div class="card"><div class="label">Last checked</div><div class="big" id="u-check">–</div><div class="hint" id="u-check-sub">&nbsp;</div></div>
+      <div class="card"><div class="label">Last installed</div><div class="big" id="u-inst">–</div><div class="hint" id="u-inst-sub">&nbsp;</div></div>
+      <div class="card"><div class="label">Waiting to install</div><div class="big" id="u-pend">–</div><div class="hint" id="u-pend-sub">&nbsp;</div></div>
+      <div class="card"><div class="label">Reboot</div><div style="margin-top:6px" id="u-reboot">–</div><div class="hint" id="u-reboot-sub" style="margin-top:6px">&nbsp;</div></div>
+    </div>
+    <div class="grid two">
+      <div class="card">
+        <h3>What was installed</h3>
+        <div class="hint">From apt history. Tap a run to see the packages.</div>
+        <div id="u-history" style="margin-top:6px"></div>
+      </div>
+      <div class="card">
+        <div class="row"><h3>Available updates</h3><button class="icon-btn" id="u-refresh">Re-scan</button></div>
+        <div class="hint">Packages apt knows have a newer version.</div>
+        <div id="u-pending" class="pkgs" style="margin-top:8px"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="hardware">
+    <h2>Hardware</h2>
+    <div class="grid two">
+      <div class="card">
+        <div class="row"><h3>Processor</h3><span class="muted" id="h-freq"></span></div>
+        <div class="hint">CPU use, last hour</div>
+        <svg class="chart" id="c-cpu" height="140"></svg>
+        <div class="cores" id="h-cores"></div>
+        <dl class="kv" id="h-cpu-kv"></dl>
+      </div>
+      <div class="card">
+        <div class="row"><h3>Temperature</h3><span class="muted" id="h-fan"></span></div>
+        <div class="hint">°C, last hour</div>
+        <svg class="chart" id="c-temp" height="140"></svg>
+        <dl class="kv" id="h-temp-kv"></dl>
+      </div>
+      <div class="card">
+        <h3>Network</h3>
+        <div class="hint">Download, last hour</div>
+        <svg class="chart" id="c-rx" height="110"></svg>
+        <div class="hint" style="margin-top:8px">Upload, last hour</div>
+        <svg class="chart" id="c-tx" height="110"></svg>
+        <dl class="kv" id="h-net-kv"></dl>
+      </div>
+      <div class="card">
+        <h3>Memory &amp; storage</h3>
+        <div id="h-mem"></div>
+        <div id="h-disks"></div>
+        <dl class="kv" id="h-io-kv"></dl>
+      </div>
+      <div class="card">
+        <h3>System</h3>
+        <dl class="kv" id="h-sys"></dl>
+      </div>
+    </div>
+  </section>
+</main>
+<footer id="foot">Refreshes every 5 seconds</footer>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+let DEMO = params.has("demo");
+const EVENT_META = {
+  ring_light: { icon: "💡", title: "Ring → Light", sub: "Times the Ring camera turned the light on", color: "--series-1" },
+  litter_vacuum: { icon: "🐈", title: "Litter box → Vacuum", sub: "Times the litter box started the vacuum", color: "--series-3" },
+};
+
+/* ---------- theme ---------- */
+function applyTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+let theme = null;
+try { theme = localStorage.getItem("pidash-theme"); } catch (e) {}
+applyTheme(theme);
+$("theme").onclick = () => {
+  const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+  const cur = document.documentElement.dataset.theme || (dark ? "dark" : "light");
+  theme = cur === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  try { localStorage.setItem("pidash-theme", theme); } catch (e) {}
+  if (lastStatus) renderStatus(lastStatus);
+  if (lastEvents) renderEvents(lastEvents);
+};
+
+/* ---------- formatting ---------- */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function bytes(n, d = 1) {
+  if (n == null) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"]; let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i === 0 ? 0 : d)} ${u[i]}`;
+}
+const rate = (n) => bytes(n) + "/s";
+function dur(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+function ago(ts) {
+  if (!ts) return "never";
+  const s = Math.max(0, Date.now() / 1000 - ts);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  const d = Math.floor(s / 86400);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+}
+const dt = (ts) => new Date(ts * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const tm = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const cssv = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const level = (v, warn, crit) => v == null ? "" : v >= crit ? "crit" : v >= warn ? "warn" : "good";
+
+/* ---------- tooltip ---------- */
+const tip = $("tip");
+function showTip(html, x, y) {
+  tip.innerHTML = html; tip.style.opacity = 1;
+  const r = tip.getBoundingClientRect();
+  let left = Math.min(Math.max(8, x - r.width / 2), innerWidth - r.width - 8);
+  let top = y - r.height - 12; if (top < 8) top = y + 16;
+  tip.style.left = left + "px"; tip.style.top = top + "px";
+}
+const hideTip = () => { tip.style.opacity = 0; };
+
+/* ---------- charts (inline SVG) ---------- */
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+// Line/area chart over time with crosshair tooltip.
+function lineChart(svg, pts, { color = "--series-1", fmt = (v) => v, min = 0, max = null, axis = true, unit = "" } = {}) {
+  svg.innerHTML = "";
+  const W = svg.clientWidth || 300, H = svg.clientHeight || +svg.getAttribute("height") || 44;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const data = pts.filter((p) => p.v != null);
+  if (data.length < 2) { el("text", { x: 0, y: H / 2, fill: cssv("--text-3"), "font-size": 11 }, svg).textContent = "Collecting data…"; return; }
+  const padL = axis ? 34 : 0, padB = axis ? 16 : 2, padT = 4;
+  const t0 = data[0].t, t1 = data[data.length - 1].t;
+  let hi = max ?? Math.max(...data.map((p) => p.v)); let lo = min ?? Math.min(...data.map((p) => p.v));
+  if (max == null) hi = niceMax(hi);
+  if (hi === lo) hi = lo + 1;
+  const x = (t) => padL + (t - t0) / Math.max(1, t1 - t0) * (W - padL);
+  const y = (v) => padT + (1 - (v - lo) / (hi - lo)) * (H - padT - padB);
+  const col = cssv(color);
+  if (axis) {
+    for (const f of [0, .5, 1]) {
+      const v = lo + (hi - lo) * f;
+      el("line", { x1: padL, x2: W, y1: y(v), y2: y(v), stroke: cssv("--grid"), "stroke-width": 1 }, svg);
+      el("text", { x: padL - 6, y: y(v) + 3, "text-anchor": "end" }, svg).textContent = fmt(v, true);
+    }
+    el("text", { x: padL, y: H - 2 }, svg).textContent = tm(t0);
+    el("text", { x: W, y: H - 2, "text-anchor": "end" }, svg).textContent = "now";
+  }
+  let d = "";
+  data.forEach((p, i) => { d += (i ? "L" : "M") + x(p.t).toFixed(1) + "," + y(p.v).toFixed(1); });
+  el("path", { d: `${d}L${x(t1)},${y(lo)}L${x(t0)},${y(lo)}Z`, fill: col, opacity: .12 }, svg);
+  el("path", { d, fill: "none", stroke: col, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  const last = data[data.length - 1];
+  el("circle", { cx: x(last.t), cy: y(last.v), r: 3.5, fill: col, stroke: cssv("--surface"), "stroke-width": 2 }, svg);
+  const cross = el("line", { y1: padT, y2: H - padB, stroke: cssv("--text-3"), "stroke-width": 1, opacity: 0 }, svg);
+  const dot = el("circle", { r: 4, fill: col, stroke: cssv("--surface"), "stroke-width": 2, opacity: 0 }, svg);
+  const move = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const cx = (ev.touches ? ev.touches[0].clientX : ev.clientX);
+    const px = (cx - r.left) / r.width * W;
+    let best = data[0];
+    for (const p of data) if (Math.abs(x(p.t) - px) < Math.abs(x(best.t) - px)) best = p;
+    cross.setAttribute("x1", x(best.t)); cross.setAttribute("x2", x(best.t)); cross.setAttribute("opacity", 1);
+    dot.setAttribute("cx", x(best.t)); dot.setAttribute("cy", y(best.v)); dot.setAttribute("opacity", 1);
+    showTip(`<b>${esc(fmt(best.v))}</b>${unit} · ${tm(best.t)}`, r.left + x(best.t) / W * r.width, r.top + y(best.v) / H * r.height);
+  };
+  const leave = () => { cross.setAttribute("opacity", 0); dot.setAttribute("opacity", 0); hideTip(); };
+  svg.onpointermove = move; svg.onpointerdown = move; svg.onpointerleave = leave; svg.ontouchend = leave;
+}
+function niceMax(v) {
+  if (v <= 0) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+
+// Daily bar chart with per-bar tooltip.
+function barChart(svg, days, color) {
+  svg.innerHTML = "";
+  const W = svg.clientWidth || 300, H = +svg.getAttribute("height") || 120;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const padL = 22, padB = 16, padT = 6;
+  const maxV = Math.max(4, ...days.map((d) => d.count));
+  const hi = Math.ceil(maxV / 2) * 2;
+  const y = (v) => padT + (1 - v / hi) * (H - padT - padB);
+  for (const v of [0, hi / 2, hi]) {
+    el("line", { x1: padL, x2: W, y1: y(v), y2: y(v), stroke: cssv("--grid") }, svg);
+    el("text", { x: padL - 5, y: y(v) + 3, "text-anchor": "end" }, svg).textContent = v;
+  }
+  const slot = (W - padL) / days.length, bw = Math.max(3, Math.min(22, slot - 2));
+  const col = cssv(color);
+  days.forEach((d, i) => {
+    const cx = padL + slot * i + slot / 2;
+    const h = y(0) - y(d.count);
+    if (d.count > 0) {
+      const r = Math.min(4, bw / 2, h);
+      const x0 = cx - bw / 2, y0 = y(d.count), y1 = y(0);
+      el("path", { d: `M${x0},${y1}V${y0 + r}Q${x0},${y0} ${x0 + r},${y0}H${x0 + bw - r}Q${x0 + bw},${y0} ${x0 + bw},${y0 + r}V${y1}Z`, fill: col }, svg);
+    }
+    const date = new Date(d.date + "T12:00:00");
+    if (i === 0 || i === days.length - 1 || (days.length > 10 && i === Math.floor(days.length / 2))) {
+      el("text", { x: cx, y: H - 2, "text-anchor": i === 0 ? "start" : i === days.length - 1 ? "end" : "middle" }, svg)
+        .textContent = i === days.length - 1 ? "Today" : date.toLocaleDateString([], { month: "short", day: "numeric" });
+    }
+    const hit = el("rect", { x: padL + slot * i, y: padT, width: slot, height: H - padT - padB, fill: "transparent" }, svg);
+    const show = () => {
+      const r = svg.getBoundingClientRect();
+      showTip(`<b>${d.count}</b> on ${date.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })}`,
+        r.left + cx / W * r.width, r.top + y(d.count) / H * r.height);
+    };
+    hit.onpointerenter = show; hit.onpointerdown = show; hit.onpointerleave = hideTip;
+  });
+}
+
+/* ---------- rendering ---------- */
+let lastStatus = null, lastEvents = null, lastUpdates = null;
+
+function renderStatus(s) {
+  lastStatus = s;
+  $("host").textContent = s.hostname;
+  $("model").textContent = [s.model, s.ips && s.ips[0]].filter(Boolean).join(" · ");
+  document.title = `${s.hostname} · Pi Dashboard`;
+  const H = s.history || [];
+
+  $("k-cpu").innerHTML = s.cpu_pct == null ? "–" : `${Math.round(s.cpu_pct)}<small>%</small>`;
+  $("k-cpu-sub").textContent = `Load ${s.load.map((l) => l.toFixed(2)).join(" · ")}`;
+  lineChart($("s-cpu"), H.map((p) => ({ t: p.t, v: p.cpu })), { axis: false, max: 100, fmt: (v) => Math.round(v), unit: "%" });
+
+  const tl = level(s.temp_c, 65, 80);
+  $("k-temp").innerHTML = s.temp_c == null ? "–" : `${s.temp_c.toFixed(1)}<small>°C</small>`;
+  $("k-temp-sub").innerHTML = s.temp_c == null ? "No sensor" :
+    `<span class="badge ${tl}">${tl === "crit" ? "Hot" : tl === "warn" ? "Warm" : "Normal"}</span>`;
+  lineChart($("s-temp"), H.map((p) => ({ t: p.t, v: p.temp })), { axis: false, min: null, fmt: (v) => v.toFixed(1), unit: "°C" });
+
+  const m = s.memory;
+  $("k-mem").innerHTML = m.used_pct == null ? "–" : `${Math.round(m.used_pct)}<small>%</small>`;
+  $("k-mem-sub").textContent = `${bytes(m.used)} of ${bytes(m.total)}`;
+  lineChart($("s-mem"), H.map((p) => ({ t: p.t, v: p.mem })), { axis: false, max: 100, fmt: (v) => Math.round(v), unit: "%" });
+
+  const root = s.disks.find((d) => d.mount === "/") || s.disks[0];
+  if (root) {
+    $("k-disk").innerHTML = `${Math.round(root.used_pct)}<small>%</small>`;
+    $("k-disk-sub").textContent = `${bytes(root.free)} free of ${bytes(root.total)}`;
+    const md = $("m-disk"); md.className = "meter " + level(root.used_pct, 80, 92);
+    md.firstElementChild.style.width = root.used_pct + "%";
+  }
+
+  const th = s.throttled;
+  if (!th) { $("k-thr").innerHTML = `<span class="badge plain">Not available</span>`; $("k-thr-sub").textContent = "vcgencmd not found"; }
+  else if (th.now.length) { $("k-thr").innerHTML = `<span class="badge crit">${esc(th.now[0])}</span>`; $("k-thr-sub").textContent = th.now.slice(1).join(", ") || th.raw; }
+  else if (th.past.length) { $("k-thr").innerHTML = `<span class="badge warn">OK now</span>`; $("k-thr-sub").textContent = "Since boot: " + th.past.join(", "); }
+  else { $("k-thr").innerHTML = `<span class="badge good">Healthy</span>`; $("k-thr-sub").textContent = "No under-voltage or throttling since boot"; }
+
+  $("k-up").textContent = dur(s.uptime_s);
+  $("k-up-sub").textContent = "Since " + dt(s.boot_time);
+
+  // hardware detail
+  $("h-freq").textContent = s.cpu_freq_mhz ? `${s.cpu_freq_mhz} MHz` : "";
+  lineChart($("c-cpu"), H.map((p) => ({ t: p.t, v: p.cpu })), { max: 100, fmt: (v, ax) => ax ? Math.round(v) + "%" : Math.round(v), unit: "%" });
+  $("h-cores").innerHTML = (s.cores_pct || []).map((c, i) => `
+    <div class="c">Core ${i} · ${Math.round(c)}%<div class="meter ${level(c, 80, 95) === "good" ? "" : level(c, 80, 95)}"><span style="width:${c}%"></span></div></div>`).join("");
+  $("h-cpu-kv").innerHTML = kv([
+    ["Load (1 / 5 / 15 min)", s.load.map((l) => l.toFixed(2)).join(" / ")],
+    ["Cores", s.cpu_count],
+    ["Core voltage", s.core_volts ? s.core_volts.toFixed(3) + " V" : null],
+  ]);
+
+  $("h-fan").textContent = s.fan_rpm != null ? `Fan ${s.fan_rpm} rpm` : "";
+  lineChart($("c-temp"), H.map((p) => ({ t: p.t, v: p.temp })), { min: null, color: "--series-1", fmt: (v, ax) => ax ? Math.round(v) + "°" : v.toFixed(1), unit: "°C" });
+  const temps = H.map((p) => p.temp).filter((v) => v != null);
+  $("h-temp-kv").innerHTML = kv([
+    ["Now", s.temp_c != null ? s.temp_c.toFixed(1) + " °C" : null],
+    ["Hour min / max", temps.length ? `${Math.min(...temps).toFixed(1)} / ${Math.max(...temps).toFixed(1)} °C` : null],
+    ["Throttle flags", th ? th.raw : null],
+  ]);
+
+  lineChart($("c-rx"), H.map((p) => ({ t: p.t, v: p.rx })), { fmt: (v) => rate(v) });
+  lineChart($("c-tx"), H.map((p) => ({ t: p.t, v: p.tx })), { fmt: (v) => rate(v) });
+  const w = s.network.wifi;
+  $("h-net-kv").innerHTML = kv([
+    ["Download now", rate(s.network.rx_bps)],
+    ["Upload now", rate(s.network.tx_bps)],
+    ["Wi-Fi signal", w ? `${w.signal_dbm} dBm (${w.iface})` : "Wired / none"],
+    ["IP addresses", (s.ips || []).join(", ")],
+  ]);
+
+  $("h-mem").innerHTML = meterRow("RAM", m.used_pct, `${bytes(m.used)} / ${bytes(m.total)}`) +
+    (m.swap_total ? meterRow("Swap", m.swap_pct, `${bytes(m.swap_used)} / ${bytes(m.swap_total)}`) : "");
+  $("h-disks").innerHTML = s.disks.map((d) => meterRow(d.mount, d.used_pct, `${bytes(d.used)} / ${bytes(d.total)}`, 80, 92)).join("");
+  $("h-io-kv").innerHTML = kv([["Disk read", rate(s.disk_io.read_bps)], ["Disk write", rate(s.disk_io.write_bps)]]);
+
+  $("h-sys").innerHTML = kv([
+    ["Hostname", s.hostname], ["Model", s.model], ["OS", s.os], ["Kernel", s.kernel],
+    ["Booted", dt(s.boot_time)], ["Uptime", dur(s.uptime_s)],
+  ]);
+}
+function kv(rows) { return rows.filter((r) => r[1] != null && r[1] !== "").map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join(""); }
+function meterRow(name, pct, detail, warn = 85, crit = 95) {
+  const l = level(pct, warn, crit);
+  return `<div style="margin-top:12px"><div class="row"><span class="label">${esc(name)}</span><span class="hint">${esc(detail)} · ${Math.round(pct)}%</span></div>
+    <div class="meter ${l === "good" ? "" : l}"><span style="width:${pct}%"></span></div></div>`;
+}
+
+function renderEvents(e) {
+  lastEvents = e;
+  for (const [type, meta] of Object.entries(EVENT_META)) {
+    const d = e.types[type], box = $("ev-" + type);
+    if (!d || !box) continue;
+    const recent = d.recent.slice(0, 5);
+    box.innerHTML = `
+      <div class="event-head"><div class="event-icon" aria-hidden="true">${meta.icon}</div>
+        <div style="min-width:0"><h3>${meta.title}</h3><div class="hint">${meta.sub}</div></div></div>
+      <div class="stats3">
+        <div><div class="label">Today</div><div class="v">${d.today}</div></div>
+        <div><div class="label">7 days</div><div class="v">${d.week}</div></div>
+        <div><div class="label">${e.days} days</div><div class="v">${d.period}</div></div>
+      </div>
+      <div class="row"><span class="hint">Per day, last ${Math.min(14, e.days)} days</span><span class="hint">Last: ${d.last_ts ? ago(d.last_ts) : "never"}</span></div>
+      <svg class="chart" height="110"></svg>
+      <ul class="list">${recent.length ? recent.map((r) => `<li><span>${dt(r.ts)}</span><span class="r">${esc(r.note || r.source || "")}</span></li>`).join("")
+        : `<li class="empty">No events yet. See the README for how to send them.</li>`}</ul>
+      <div class="hint" style="margin-top:6px">All time: ${d.all_time}</div>`;
+    barChart(box.querySelector("svg"), d.per_day.slice(-14), meta.color);
+  }
+}
+
+function renderUpdates(u) {
+  lastUpdates = u;
+  const lc = u.last_check.ts;
+  $("u-check").textContent = lc ? ago(lc) : "Unknown";
+  $("u-check-sub").textContent = lc ? dt(lc) : "No apt timestamp found";
+  const li = u.last_install;
+  if (li) {
+    $("u-inst").textContent = li.ts ? ago(li.ts) : li.start;
+    const n = li.upgrade.length + li.install.length;
+    $("u-inst-sub").textContent = `${li.ts ? dt(li.ts) + " · " : ""}${n} package${n === 1 ? "" : "s"}${li.unattended ? " · automatic" : ""}`;
+  } else {
+    $("u-inst").textContent = "None";
+    $("u-inst-sub").textContent = u.history_available ? "No installs in apt history" : "apt history log not found";
+  }
+  const p = u.pending;
+  if (!p.available) { $("u-pend").textContent = "–"; $("u-pend-sub").textContent = "apt not available"; }
+  else {
+    const sec = p.packages.filter((x) => x.security).length;
+    $("u-pend").textContent = p.packages.length;
+    $("u-pend-sub").innerHTML = p.packages.length === 0 ? `<span class="badge good">Up to date</span>` :
+      sec ? `<span class="badge crit">${sec} security</span>` : `<span class="badge warn">Updates available</span>`;
+  }
+  $("u-reboot").innerHTML = u.reboot_required ? `<span class="badge warn">Reboot needed</span>` : `<span class="badge good">Not needed</span>`;
+  $("u-reboot-sub").textContent = u.reboot_required ? (u.reboot_packages.join(", ") || "Required by a recent update") : "No pending kernel or library restarts";
+
+  $("u-history").innerHTML = u.history.length ? u.history.slice(0, 15).map((r, i) => {
+    const pk = [...r.upgrade.map((x) => ({ ...x, kind: "up" })), ...r.install.map((x) => ({ ...x, kind: "new" })),
+      ...r.remove.map((x) => ({ ...x, kind: "rm" })), ...r.purge.map((x) => ({ ...x, kind: "rm" }))];
+    const parts = [];
+    if (r.upgrade.length) parts.push(`${r.upgrade.length} upgraded`);
+    if (r.install.length) parts.push(`${r.install.length} installed`);
+    if (r.remove.length + r.purge.length) parts.push(`${r.remove.length + r.purge.length} removed`);
+    return `<details class="run"${i === 0 ? " open" : ""}><summary>
+        <div style="min-width:0"><div class="when">${r.ts ? dt(r.ts) : esc(r.start)}</div>
+        <div class="hint">${parts.join(" · ")}${r.unattended ? " · automatic" : r.by ? " · by " + esc(r.by.split(" ")[0]) : ""}</div></div></summary>
+      <div class="pkgs">${pk.map((x) => `<div class="pkg"><span class="n">${esc(x.name)}</span><span class="v">${
+        x.kind === "up" ? `${esc(x.from)} → ${esc(x.to)}` : x.kind === "rm" ? `<span class="tag">removed</span>` : `<span class="tag">new</span> ${esc(x.to)}`}</span></div>`).join("")}
+      ${r.command ? `<div class="hint" style="margin-top:6px;font-family:ui-monospace,Menlo,monospace;overflow-wrap:anywhere">${esc(r.command)}</div>` : ""}</div>
+    </details>`;
+  }).join("") : `<div class="empty">No apt history found.</div>`;
+
+  $("u-pending").innerHTML = !p.available ? `<div class="empty">apt is not available on this system.</div>` :
+    p.packages.length ? p.packages.map((x) => `<div class="pkg"><span class="n">${esc(x.name)} ${x.security ? '<span class="tag">security</span>' : ""}</span>
+      <span class="v">${esc(x.from)} → ${esc(x.to)}</span></div>`).join("") : `<div class="empty">Everything is up to date.</div>`;
+}
+
+/* ---------- data ---------- */
+async function getJSON(path) {
+  if (DEMO) return demo(path);
+  const r = await fetch(path, { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+function setLive(ok) {
+  const b = $("live");
+  b.className = "badge " + (DEMO ? "warn" : ok ? "good" : "crit");
+  b.textContent = DEMO ? "Demo" : ok ? "Live" : "Offline";
+}
+let failures = 0;
+async function tickStatus() {
+  try { renderStatus(await getJSON("api/status")); setLive(true); failures = 0; }
+  catch (e) {
+    failures++; setLive(false);
+    if (failures === 2 && !lastStatus && !DEMO) {
+      DEMO = true;
+      $("banner").textContent = "Can't reach the Pi's API, so this is showing sample data. Open the dashboard from the Pi's address (e.g. http://raspberrypi.local:8080).";
+      $("banner").classList.add("show");
+      refreshAll();
+    }
+  }
+}
+async function tickEvents() { try { renderEvents(await getJSON("api/events?days=30")); } catch (e) {} }
+async function tickUpdates(refresh) { try { renderUpdates(await getJSON("api/updates" + (refresh ? "?refresh=1" : ""))); } catch (e) {} }
+function refreshAll() { tickStatus(); tickEvents(); tickUpdates(); }
+$("u-refresh").onclick = () => tickUpdates(true);
+
+refreshAll();
+setInterval(tickStatus, 5000);
+setInterval(tickEvents, 15000);
+setInterval(tickUpdates, 120000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshAll(); });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (lastStatus) renderStatus(lastStatus); if (lastEvents) renderEvents(lastEvents); }, 150); });
+addEventListener("scroll", hideTip, { passive: true });
+
+/* ---------- demo data (used with ?demo or when the API can't be reached) ---------- */
+var demoState = null; // var: demo() can run before this line executes
+function demo(path) {
+  const now = Math.floor(Date.now() / 1000);
+  if (!demoState) {
+    const hist = [];
+    let temp = 48, cpu = 12;
+    for (let i = 719; i >= 0; i--) {
+      cpu = Math.max(2, Math.min(95, cpu + (Math.random() - .5) * 8 + (i % 180 < 12 ? 10 : -1)));
+      temp = Math.max(42, Math.min(70, 40 + cpu * .3 + (Math.random() - .5) * 1.5));
+      hist.push({ t: now - i * 5, cpu: +cpu.toFixed(1), temp: +temp.toFixed(1), mem: 38 + Math.sin(i / 90) * 4,
+        rx: Math.abs(40000 + Math.sin(i / 20) * 30000 + (Math.random() > .97 ? 900000 : 0)), tx: Math.abs(9000 + Math.random() * 6000) });
+    }
+    demoState = { hist };
+  }
+  const h = demoState.hist;
+  if (path.startsWith("api/status")) {
+    const l = h[h.length - 1];
+    h.push({ ...l, t: now, cpu: Math.max(2, Math.min(95, l.cpu + (Math.random() - .5) * 6)) }); if (h.length > 720) h.shift();
+    const c = h[h.length - 1];
+    return Promise.resolve({ hostname: "raspberrypi", model: "Raspberry Pi 5 Model B Rev 1.0", os: "Debian GNU/Linux 12 (bookworm)",
+      kernel: "6.6.51+rpt-rpi-2712", ips: ["192.168.1.42"], uptime_s: 864000 + 3600 * 5, boot_time: now - 864000 - 18000,
+      load: [0.42, 0.37, 0.31], cpu_count: 4, cpu_pct: c.cpu, cores_pct: [c.cpu * 1.2, c.cpu * .8, c.cpu * .9, c.cpu * 1.1].map((v) => Math.min(100, v)),
+      cpu_freq_mhz: 2400, core_volts: 0.86, temp_c: c.temp, fan_rpm: 2930,
+      throttled: { raw: "0x0", now: [], past: [] },
+      memory: { total: 8 * 2 ** 30, used: 3.1 * 2 ** 30, available: 4.9 * 2 ** 30, used_pct: c.mem, swap_total: 2 ** 29, swap_used: 2 ** 22, swap_pct: .8 },
+      disks: [{ mount: "/", total: 64e9, used: 21.4e9, free: 39.8e9, used_pct: 35 }, { mount: "/mnt/backup", total: 1e12, used: 612e9, free: 388e9, used_pct: 61 }],
+      disk_io: { read_bps: 1200, write_bps: 48000 }, network: { rx_bps: c.rx, tx_bps: c.tx, wifi: { iface: "wlan0", quality: 58, signal_dbm: -52 } },
+      history: h.slice(), sample_seconds: 5, now });
+  }
+  if (path.startsWith("api/events")) {
+    const mk = (seed, avg, note) => {
+      const per = []; let rnd = seed;
+      const r = () => (rnd = (rnd * 9301 + 49297) % 233280) / 233280;
+      for (let i = 29; i >= 0; i--) { const d = new Date(); d.setDate(d.getDate() - i); per.push({ date: d.toISOString().slice(0, 10), count: Math.round(r() * avg * 2) }); }
+      const recent = Array.from({ length: 6 }, (_, i) => ({ ts: now - (i * 7 + 1) * 3100 - Math.floor(r() * 2000), source: "home-assistant", note }));
+      const week = per.slice(-7).reduce((a, b) => a + b.count, 0);
+      return { today: per[29].count, week, period: per.reduce((a, b) => a + b.count, 0), all_time: 412, last_ts: recent[0].ts, per_day: per, recent };
+    };
+    return Promise.resolve({ days: 30, types: { ring_light: mk(7, 4, "Front door motion"), litter_vacuum: mk(3, 3, "Litter box cycle") } });
+  }
+  return Promise.resolve({
+    last_check: { ts: now - 3 * 3600 }, reboot_required: false, reboot_packages: [], history_available: true,
+    pending: { available: true, packages: [
+      { name: "libssl3", from: "3.0.15-1~deb12u1", to: "3.0.15-1~deb12u2", security: true },
+      { name: "raspi-firmware", from: "1:1.20241008-1", to: "1:1.20241126-1", security: false } ] },
+    last_install: null,
+    history: [
+      { ts: now - 86400 * 2, start: "", unattended: true, by: null, command: null, install: [], remove: [], purge: [],
+        upgrade: [{ name: "curl", from: "7.88.1-10+deb12u7", to: "7.88.1-10+deb12u8" }, { name: "libcurl4", from: "7.88.1-10+deb12u7", to: "7.88.1-10+deb12u8" }] },
+      { ts: now - 86400 * 9, start: "", unattended: false, by: "pi (1000)", command: "apt full-upgrade -y", remove: [], purge: [],
+        install: [{ name: "linux-image-6.6.62+rpt-rpi-2712", to: "1:6.6.62-1+rpt1" }],
+        upgrade: [{ name: "raspi-config", from: "20241014", to: "20241124" }, { name: "rpi-eeprom", from: "26.1-1", to: "26.2-1" }, { name: "chromium", from: "130.0.6723", to: "131.0.6778" }] },
+    ],
+  }).then((u) => { u.last_install = u.history[0]; return u; });
+}
+</script>
+</body>
+</html>
