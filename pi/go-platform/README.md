@@ -12,13 +12,21 @@ mean no train will leave by 4:15.
 | 8 min before each train | GO posts the platform about 8 minutes before departure. The Pi checks once a minute from then on and sends **"4:03 pm GO: Platform 11 & 12"** as soon as it appears. If the train is delayed, it waits for the new expected time. |
 | 3 min before, still no platform | Sends "platform not posted yet". It never guesses a platform, and it sends another alert if one posts. |
 | Train cancelled | Sends "4:03 pm GO cancelled". |
-| No train will leave by 4:15 | Sends one **urgent** alert. It compares the earliest GO option (a delayed train, or the next train after 4:15) with the TTC route to Danforth GO, recommends whichever arrives first, and mentions any live TTC disruption on that route. |
+| No train will leave by 4:15 | Sends one **urgent** alert. It compares arrival at **Woodbine & Mortimer** by the earliest GO option (a delayed train, or the next train after 4:15) and by TTC. **GO wins unless the TTC is more than 10 minutes faster.** The alert also mentions any live TTC disruption on the route. |
 
-The TTC route is Line 1 north from Union to Bloor-Yonge, then Line 2 east to Main Street, then
-a 5-minute walk to Danforth GO. The travel time is a fixed estimate (`TTC_MINUTES`, default 45)
-starting from 3:55 or from when the alert fires, whichever is later. It's checked against TTC's
-live alerts but isn't a live trip plan. If the TTC route has an active unplanned disruption,
-the alert recommends the GO train.
+The two routes compared:
+
+* **GO:** train to Danforth GO, walk to Main Street station, Line 2 west one stop to Woodbine,
+  then north on Woodbine Ave to Mortimer (walk or the 91 Woodbine bus). The last leg is a
+  fixed estimate, `GO_LAST_LEG_MIN` (default 25).
+* **TTC:** Line 1 north from Union to Bloor-Yonge, Line 2 east to Woodbine, then the same
+  Woodbine Ave leg. Door to door is `TTC_MINUTES` (default 50), counted from 3:55 or from when
+  the alert fires, whichever is later.
+
+The GO time uses GO's live expected arrival at Danforth. The walk and subway legs are fixed
+estimates, not a live trip plan, so tune both numbers to your real times. If TTC's live alerts
+show an unplanned disruption on the TTC route, the alert recommends GO. If one affects the
+Main Street–Woodbine hop, it suggests walking from Danforth GO instead.
 
 **Data:** the same public JSON the GO Tracker page loads: the Union board
 (`…/proxy/web/Messages/DeparturesWithCoachCount/Danforth GO`) and per-trip status
@@ -84,5 +92,5 @@ This assumes the Pi's clock is on Toronto time (check with `timedatectl`). Add t
 
 All settings live in `~/.config/go-platform.env`, and every one is described in
 `go-platform.env.example`. The main ones are `WINDOW_START`/`WINDOW_END`, `PLATFORM_LEAD_MIN`,
-`TTC_MINUTES`, `READY_AT`, and `NOTIFY` (`ntfy`, `email`, or `ntfy,email`). The script skips
+`GO_LAST_LEG_MIN`, `TTC_MINUTES`, `GO_PREFERENCE_MIN`, `READY_AT`, and `NOTIFY` (`ntfy`, `email`, or `ntfy,email`). The script skips
 weekends unless you pass `--force`. Holidays aren't skipped.

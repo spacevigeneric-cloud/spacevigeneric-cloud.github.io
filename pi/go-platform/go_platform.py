@@ -55,15 +55,21 @@ UA = "Mozilla/5.0 (X11; Linux aarch64) personal-go-platform-check"
 NOT_POSTED = "not posted yet"
 DELAY_THRESHOLD_S = 180  # GO Tracker's minorDelayThreshold for trains
 
-# Stations the TTC route uses: Line 1 Union -> Bloor-Yonge (northbound, Yonge side),
-# Line 2 Bloor-Yonge -> Main Street (eastbound), then a short walk to Danforth GO.
+# Destination: Woodbine & Mortimer. Both routes meet at Woodbine station, then go north on
+# Woodbine Ave (walk, or the 91 Woodbine bus).
+#   GO : Union -> Danforth GO, walk to Main Street station, Line 2 west one stop to Woodbine.
+#   TTC: Line 1 north Union -> Bloor-Yonge, Line 2 east Bloor-Yonge -> Woodbine.
 TTC_PATH = {
     "1": ["Union", "King", "Queen", "TMU", "College", "Wellesley", "Bloor-Yonge"],
     "2": ["Bloor-Yonge", "Sherbourne", "Castle Frank", "Broadview", "Chester", "Pape",
           "Donlands", "Greenwood", "Coxwell", "Woodbine", "Main Street"],
 }
-TTC_ROUTE_TEXT = ("Line 1 north from Union to Bloor-Yonge, Line 2 east to Main Street, "
-                  "then walk south on Main St to Danforth GO (about 5 min).")
+TTC_ROUTE_STOPS = {"1": TTC_PATH["1"], "2": TTC_PATH["2"][:-1]}  # TTC route ends at Woodbine
+GO_LEG_STOPS = {"2": ["Main Street", "Woodbine"]}                 # GO route's subway hop
+TTC_ROUTE_TEXT = ("Line 1 north from Union to Bloor-Yonge, Line 2 east to Woodbine, "
+                  "then north on Woodbine Ave to Mortimer (walk or 91 Woodbine bus).")
+GO_ROUTE_TEXT = ("GO to Danforth GO, walk to Main Street station, Line 2 west one stop to Woodbine, "
+                 "then north on Woodbine Ave to Mortimer.")
 
 
 # ---------------------------------------------------------------- config / helpers
@@ -292,17 +298,17 @@ def update_trip(t: Train, day: datetime) -> None:
 
 # ---------------------------------------------------------------- TTC
 
-def ttc_alerts(now: datetime) -> tuple[list[str], list[str]]:
-    """(disruptions, notes) on our Line 1 / Line 2 path. Disruptions are unplanned alerts
-    that aren't minor; planned closures / slow zones are notes only."""
+def ttc_alerts(now: datetime, path: dict | None = None) -> tuple[list[str], list[str]]:
+    """(disruptions, notes) on the given Line 1 / Line 2 stations. Disruptions are unplanned
+    alerts that aren't minor; planned daytime closures are notes; slow zones are ignored."""
+    path = path or TTC_ROUTE_STOPS
     data = get_json(TTC_ALERTS_URL)
     bad, notes = [], []
     for a in data.get("routes") or []:
-        if a.get("routeType") != "Subway" or str(a.get("route")) not in TTC_PATH:
+        if a.get("routeType") != "Subway" or str(a.get("route")) not in path:
             continue
-        path = TTC_PATH[str(a["route"])]
         touched = set(a.get("stopIDList") or []) | {a.get("stopStart"), a.get("stopEnd")}
-        if not touched & set(path):
+        if not touched & set(path[str(a["route"])]):
             continue
         start = parse_dt(str((a.get("activePeriod") or {}).get("start", ""))[:19], now)
         if start and start.replace(tzinfo=ZoneInfo("UTC")) > now:
@@ -393,7 +399,10 @@ class Routine:
         self.end = datetime.combine(day.date(), hhmm(args.end or env("WINDOW_END", "16:15")), tzinfo=TZ)
         self.lead = timedelta(minutes=env_int("PLATFORM_LEAD_MIN", 8))
         self.poll = env_int("POLL_SECONDS", 60)
-        self.ttc_minutes = env_int("TTC_MINUTES", 45)
+        self.ttc_minutes = env_int("TTC_MINUTES", 50)       # Union -> Woodbine & Mortimer
+        self.go_last_leg = env_int("GO_LAST_LEG_MIN", 25)   # Danforth GO -> Woodbine & Mortimer
+        self.go_pref = env_int("GO_PREFERENCE_MIN", 10)     # take GO unless TTC beats it by more
+        self.dest = env("DEST_NAME", "Woodbine & Mortimer")
         ready = env("READY_AT")  # when you can be at Union; default = window start
         self.ready = datetime.combine(day.date(), hhmm(ready), tzinfo=TZ) if ready else self.start
         self.notify = Notifier(env("NOTIFY", "ntfy"), args.dry_run)
@@ -429,8 +438,9 @@ class Routine:
     # -- messages
     def push_platform(self, t: Train) -> None:
         extra = "" if not t.delayed else f" (delayed {round(t.delay_s / 60)} min, expected {fmt(t.exp)})"
-        arrive = f"\nDanforth GO arrival: {fmt(t.danforth_expected or t.danforth_sched)}" if (
-            t.danforth_expected or t.danforth_sched) else ""
+        danf = t.danforth_expected or t.danforth_sched
+        arrive = (f"\nDanforth GO {fmt(danf)}, {self.dest} about "
+                  f"{fmt(danf + timedelta(minutes=self.go_last_leg))}.") if danf else ""
         self.notify.send(f"{fmt(t.sched)} GO: Platform {t.platform}",
                          f"Lakeshore East {fmt(t.sched)} from Union to {t.destination or 'east'}"
                          f"{extra}.\nPlatform {t.platform}. Status: {t.status or 'n/a'}.{arrive}",
@@ -459,12 +469,13 @@ class Routine:
             return
         self.alert_sent = True
 
-        # Earliest GO option: delayed window trains or later trains on the board.
+        # Earliest GO option (delayed window trains or later trains), as arrival at the destination.
+        leg = timedelta(minutes=self.go_last_leg)
         options: list[tuple[datetime, str]] = []
         for t in self.trains.values():
             if not t.cancelled:
-                arr = t.danforth_expected or (t.exp + timedelta(minutes=13))
-                options.append((arr, f"{fmt(t.sched)} train, {t.delay_text()}"))
+                options.append(((t.danforth_expected or t.exp + timedelta(minutes=13)) + leg,
+                                f"{fmt(t.sched)} train, {t.delay_text()}"))
         for row in self.later[:3]:
             lt = Train(trip=row["trip"], sched=row["time"])
             try:
@@ -472,8 +483,8 @@ class Routine:
             except Exception as exc:
                 log(f"trip {lt.trip} lookup failed: {exc}")
             if not lt.cancelled:
-                arr = lt.danforth_expected or (lt.exp + timedelta(minutes=13))
-                options.append((arr, f"{fmt(lt.sched)} train, {lt.delay_text()}"))
+                options.append(((lt.danforth_expected or lt.exp + timedelta(minutes=13)) + leg,
+                                f"{fmt(lt.sched)} train, {lt.delay_text()}"))
         options.sort()
         go_arr, go_desc = options[0] if options else (None, "no Lakeshore East train listed")
 
@@ -481,30 +492,42 @@ class Routine:
         ttc_arr = ttc_leave + timedelta(minutes=self.ttc_minutes)
         try:
             bad, notes = ttc_alerts(now)
+            go_leg_bad, _ = ttc_alerts(now, GO_LEG_STOPS)
         except Exception as exc:
-            bad, notes = [], [f"(couldn't read TTC alerts: {exc})"]
+            bad, notes, go_leg_bad = [], [f"(couldn't read TTC alerts: {exc})"], []
 
         why = ", ".join(f"{fmt(t.sched)} {t.delay_text()}" for t in self.trains.values()) or \
             "no Lakeshore East trains listed in the window"
         lines = [f"No GO train will leave Union by {fmt(self.end)}: {why}.", ""]
-        lines.append(f"GO: {go_desc} -> Danforth GO about {fmt(go_arr)}." if go_arr else f"GO: {go_desc}.")
+        if go_arr:
+            lines.append(f"GO: {go_desc} -> {self.dest} about {fmt(go_arr)}.")
+            lines.append("  Route: " + GO_ROUTE_TEXT)
+        else:
+            lines.append(f"GO: {go_desc}.")
+        if go_leg_bad:
+            lines.append("  Line 2 problem between Main Street and Woodbine (walk from Danforth GO instead):")
+            lines += [f"  - {b}" for b in go_leg_bad]
         lines.append(f"TTC: leave Union {'now' if ttc_leave == now else 'at ' + fmt(ttc_leave)} -> "
-                     f"Danforth GO about {fmt(ttc_arr)} (about {self.ttc_minutes} min).")
+                     f"{self.dest} about {fmt(ttc_arr)} (about {self.ttc_minutes} min).")
         lines.append("  Route: " + TTC_ROUTE_TEXT)
         if bad:
             lines.append("  TTC disruption on this route right now:")
             lines += [f"  - {b}" for b in bad]
         lines += [f"  Note: {n}" for n in notes]
         lines.append("")
-        if bad:
+        gap = int((go_arr - ttc_arr).total_seconds() // 60) if go_arr else None
+        if bad and go_arr:
             pick = "Take the GO train (the TTC route has an active disruption)."
-        elif go_arr is None or ttc_arr < go_arr:
-            pick = f"Take the TTC: about {int((go_arr - ttc_arr).total_seconds() // 60)} min faster." if go_arr \
-                else "Take the TTC."
+        elif go_arr is None:
+            pick = "Take the TTC (no GO train found)."
+        elif gap > self.go_pref:
+            pick = f"Take the TTC: about {gap} min faster, more than your {self.go_pref}-min GO preference."
+        elif gap > 0:
+            pick = f"Take the GO train: TTC is only about {gap} min faster (within your {self.go_pref}-min preference)."
         else:
-            pick = f"Wait for the GO train: about {int((ttc_arr - go_arr).total_seconds() // 60)} min faster than TTC."
+            pick = f"Take the GO train: about {-gap} min faster than TTC."
         lines.append(pick)
-        lines.append("TTC time is an estimate from typical rush-hour travel times, not a live trip plan.")
+        lines.append("Times are estimates from typical travel times, not a live trip plan.")
         self.notify.send(f"GO delay: no train by {fmt(self.end)}", "\n".join(lines),
                          priority="urgent", tags="rotating_light")
 
