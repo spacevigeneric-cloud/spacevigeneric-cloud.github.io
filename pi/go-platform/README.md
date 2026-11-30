@@ -37,26 +37,30 @@ TTC status comes from `alerts.ttc.ca`. A typical day makes about 20 small reques
 
 ## Install (Raspberry Pi OS Bookworm)
 
-```bash
-mkdir -p ~/go-platform && cd ~/go-platform
-# copy go_platform.py, go-platform.env.example, go-platform.service, go-platform.timer here
-python3 -m venv .venv
-# Optional, only for the Chromium fallback (64-bit Pi OS):
-.venv/bin/pip install playwright && .venv/bin/playwright install chromium \
-  && sudo .venv/bin/playwright install-deps chromium
+Run this on the Pi as your normal user:
 
-mkdir -p ~/.config
-cp go-platform.env.example ~/.config/go-platform.env
-chmod 600 ~/.config/go-platform.env
-python3 -c "import secrets; print('go-' + secrets.token_urlsafe(12))"   # your topic name
-nano ~/.config/go-platform.env      # paste it as NTFY_TOPIC
+```bash
+git clone -b claude/go-transit-platform-scraper-en0c4y \
+  https://github.com/spacevigeneric-cloud/spacevigeneric-cloud.github.io.git ~/go-src
+cd ~/go-src/pi/go-platform && ./install.sh
 ```
 
-**On your phone:** install **ntfy** (App Store or Google Play), tap **+**, and subscribe to the
-same topic name. The topic name is the only "password", so keep it long and random.
+(After the PR is merged, drop the `-b …` part.) `install.sh` does the following:
 
-The script itself uses only the Python standard library. Playwright is needed only for the
-fallback.
+* copies the script to `~/go-platform` and creates a Python virtual environment;
+* creates `~/.config/go-platform.env` (mode 600) with a random ntfy topic, keeping your
+  existing file if there is one;
+* installs and enables the systemd timer for weekdays at 15:45 America/Toronto, with your
+  user and paths filled in;
+* checks that the GO board is reachable, sends a test push, and prints the topic to subscribe to.
+
+Add `--with-browser` to also install Playwright and Chromium for the fallback, or
+`--no-timer` to skip the timer. You can re-run it any time to update the script.
+
+**On your phone:** install **ntfy** (App Store or Google Play), tap **+**, and subscribe to the
+topic the installer printed. The topic name is the only "password", so keep it private.
+
+The script itself uses only the Python standard library.
 
 ### Test
 
@@ -67,14 +71,11 @@ cd ~/go-platform
 .venv/bin/python go_platform.py --dry-run --force --start 17:45 --end 17:55
 ```
 
-### Schedule with the systemd timer (recommended; the time zone is explicit)
+### Schedule
 
-Edit `User=` and the paths in `go-platform.service` if your user isn't `pi`. Then run:
+`install.sh` sets up the timer. To check on it:
 
 ```bash
-sudo cp go-platform.service go-platform.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now go-platform.timer
 systemctl list-timers go-platform.timer      # next run: weekday 15:45 Toronto
 journalctl -u go-platform.service -f         # watch a run
 ```
