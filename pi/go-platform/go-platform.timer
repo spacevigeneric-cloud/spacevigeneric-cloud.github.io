@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekdays at 3:55 PM Toronto time: GO platform email
+
+[Timer]
+OnCalendar=Mon..Fri 15:55 America/Toronto
+AccuracySec=30s
+Persistent=false
+
+[Install]
+WantedBy=timers.target
