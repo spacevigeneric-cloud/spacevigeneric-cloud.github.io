@@ -17,9 +17,9 @@ cd spacevigeneric-cloud.github.io/pi-dashboard
 sudo ./install.sh
 ```
 
-At the end it prints the dashboard address (for example `http://192.168.1.42:8080`) and an **event token**. Open the address on your phone and use *Add to Home Screen* to get an app-like icon.
+At the end it prints the dashboard address (for example `http://raspberrypi.local`) and an **event token**. Open the address on your phone and use *Add to Home Screen* to get an app-like icon.
 
-To try it without installing: `DASH_TOKEN=test python3 server.py`, then open `http://<pi-ip>:8080`.
+To try it without installing: `DASH_TOKEN=test python3 server.py`, then open `http://raspberrypi.local:8080`.
 To preview the page with sample data: open `static/index.html?demo`.
 
 Useful commands:
@@ -36,18 +36,20 @@ sudo systemctl restart pi-dashboard    # apply changes
 The Pi can't see Ring or the litter box directly. Whatever runs those automations sends the dashboard a small web request each time one fires:
 
 ```
-POST http://<pi-ip>:8080/api/events/ring_light
-POST http://<pi-ip>:8080/api/events/litter_vacuum
+POST http://raspberrypi.local/api/events/ring_light
+POST http://raspberrypi.local/api/events/litter_vacuum
 Header: X-Token: <your token>          (or add ?token=<your token> to the URL)
 Body (optional JSON): {"source": "home-assistant", "note": "Front door motion"}
 ```
 
 Repeat events of the same type within 60 seconds are ignored, so one motion burst counts once. Change `DASH_DEBOUNCE` in `/etc/pi-dashboard.env` (`0` turns this off).
 
+If `raspberrypi.local` does not resolve (some routers and Docker containers), use the Pi's IP address instead, e.g. `http://192.168.1.42`.
+
 Test it from any computer on your network:
 
 ```bash
-curl -X POST -H "X-Token: YOUR_TOKEN" http://<pi-ip>:8080/api/events/ring_light
+curl -X POST -H "X-Token: YOUR_TOKEN" http://raspberrypi.local/api/events/ring_light
 ```
 
 ### Home Assistant
@@ -57,7 +59,7 @@ Add this to `configuration.yaml`, and put `pidash_token: YOUR_TOKEN` in `secrets
 ```yaml
 rest_command:
   pidash_event:
-    url: "http://<pi-ip>:8080/api/events/{{ type }}"
+    url: "http://raspberrypi.local/api/events/{{ type }}"
     method: POST
     headers:
       X-Token: !secret pidash_token
@@ -85,7 +87,7 @@ If you don't have an automation to edit (for example the light is switched by an
 
 ### IFTTT, Node-RED or anything else
 
-Use a webhook or HTTP action with the URL `http://<pi-ip>:8080/api/events/ring_light?token=YOUR_TOKEN`, method `POST`. Services in the cloud such as IFTTT can't reach a Pi on your home network unless you expose it (for example with Tailscale Funnel or a Cloudflare Tunnel). Running the automation locally in Home Assistant or Node-RED avoids that.
+Use a webhook or HTTP action with the URL `http://raspberrypi.local/api/events/ring_light?token=YOUR_TOKEN`, method `POST`. Services in the cloud such as IFTTT can't reach a Pi on your home network unless you expose it (for example with Tailscale Funnel or a Cloudflare Tunnel). Running the automation locally in Home Assistant or Node-RED avoids that.
 
 ## Updates panel: where the data comes from
 
